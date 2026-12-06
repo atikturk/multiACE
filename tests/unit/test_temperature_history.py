@@ -71,9 +71,20 @@ class TestStepperTiles:
             ("X", 41.2), ("Z", 39.8)]
         assert steppers[0]["target"] is None
 
-    def test_a_driver_without_a_reading_is_skipped(self, main):
+    def test_an_idle_driver_keeps_its_tile(self, main):
+        # Klipper reports a driver temperature only while the motor is
+        # energised; the tile must stay and show a dash instead of vanishing.
         main._STEPPER_TEMP_OBJECTS.extend(["tmc2240 stepper_x"])
         status = {"tmc2240 stepper_x": {"temperature": None}}
+        steppers = [i for i in main._print_control_state(status)["temperatures"]
+                    if i["kind"] == "stepper"]
+        assert len(steppers) == 1
+        assert steppers[0]["temperature"] is None
+
+    def test_a_driver_without_the_field_has_no_tile(self, main):
+        # tmc2209 has no temperature sensor, so Klipper never sends the key.
+        main._STEPPER_TEMP_OBJECTS.extend(["tmc2209 stepper_z"])
+        status = {"tmc2209 stepper_z": {"run_current": 0.85}}
         items = main._print_control_state(status)["temperatures"]
         assert [i for i in items if i["kind"] == "stepper"] == []
 

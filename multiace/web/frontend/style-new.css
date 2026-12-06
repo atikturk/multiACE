@@ -3478,6 +3478,7 @@ html[data-theme="new"] .nt-picker > h3 .eject-lock-btn + .rfid-btn { margin-left
     grid-template-rows: auto auto;
     gap: 10px;
     align-items: start;
+    padding-top: 6px;
   }
 
   /* The camera and the print centre are nested in .control-top; flatten it
@@ -3504,14 +3505,14 @@ html[data-theme="new"] .nt-picker > h3 .eject-lock-btn + .rfid-btn { margin-left
 
   main.main-control-wide .control-webcam .webcam-img,
   main.main-control-wide .control-webcam canvas {
-    max-height: 26vh;
+    max-height: 33vh;
   }
 
   main.main-control-wide .control-console .console-log {
     flex: 1 1 auto;
     height: auto;
     min-height: 100px;
-    max-height: 20vh;
+    max-height: 21vh;
   }
 
   /* Nine tiles in a 600px column would stack five rows high. */
@@ -3533,6 +3534,6 @@ html[data-theme="new"] .nt-picker > h3 .eject-lock-btn + .rfid-btn { margin-left
   }
 
   html[data-theme="new"] .temperature-chart-canvas {
-    height: 100px;
+    height: 130px;
   }
 }

@@ -3647,8 +3647,22 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
         add_temperature(extruder_name, f"E{idx} Nozzle", "nozzle")
     add_temperature(CAVITY_SENSOR, "Cavity", "cavity")
     for obj in _STEPPER_TEMP_OBJECTS:
+        reading = status.get(obj)
+        # Klipper only reports a driver temperature while the motor is
+        # energised; the tile stays, showing a dash, as Mainsail does. A
+        # driver without the field at all (tmc2209) has no sensor.
+        if not isinstance(reading, dict) or "temperature" not in reading:
+            continue
         axis = _stepper_axis(obj)
-        add_temperature(obj, f"Stepper {axis}", "stepper", axis=axis)
+        temp_items.append({
+            "object": obj,
+            "label": f"Stepper {axis}",
+            "kind": "stepper",
+            "axis": axis,
+            "temperature": reading.get("temperature"),
+            "target": None,
+            "power": None,
+        })
 
     return {
         "speed_factor":   _pct(gm.get("speed_factor")),
