@@ -11055,8 +11055,9 @@ createApp({
       tlTab.playing = "";
     }
 
-    function tlVideoSrc(path) {
-      return `${API}/timelapse/video?path=${encodeURIComponent(path)}`;
+    // One endpoint for both: a video for the player, a cover for the row.
+    function tlStreamSrc(path) {
+      return `${API}/timelapse/stream?path=${encodeURIComponent(path)}`;
     }
 
     function tlDate(ts) {
@@ -12839,7 +12840,7 @@ createApp({
       gcodeResize, gcodeFileSize,
       tlTab, tlFiltered, tlSelectedCount, tlSelectedBytes, tlAllSelected,
       loadTimelapse, tlToggle, tlToggleAll, tlDeleteSelected, tlPlay,
-      tlClose, tlVideoSrc, tlDate,
+      tlClose, tlStreamSrc, tlDate,
       loadTempChart, drawTempChart,
       enhancedTemperatureDisplayLabel, enhancedFormatTemperature,
       enhancedTemperatureControllable, enhancedTemperatureDraftValue,

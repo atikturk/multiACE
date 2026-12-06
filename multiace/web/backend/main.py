@@ -1581,29 +1581,44 @@ def _timelapse_url(path: str) -> str:
             + urllib.parse.quote(_gcode_rel_path(path), safe="/"))
 
 
+_TIMELAPSE_VIDEO_EXT = (".mp4", ".webm", ".mkv", ".mov", ".avi")
+
+
 @app.get("/api/timelapse/files")
 async def timelapse_files(limit: int = 500) -> dict:
-    """Videos in the timelapse folder, newest first."""
+    """Videos in the timelapse folder, newest first.
+
+    moonraker-timelapse writes a still frame next to each video
+    ("<name>.jpg" and "<name>_cover.jpg"). Those are not recordings: they
+    are hidden from the list and used as the row's thumbnail instead."""
     try:
         data = await _mr_get("/server/files/list?root=timelapse")
     except Exception as exc:
         raise HTTPException(502, f"moonraker: {exc}")
+    items = [i for i in (data.get("result") or [])
+             if str(i.get("path") or "")]
+    names = {str(i.get("path")) for i in items}
     files = []
-    for item in data.get("result") or []:
-        path = str(item.get("path") or "")
-        if not path:
+    for item in items:
+        path = str(item["path"])
+        if not path.lower().endswith(_TIMELAPSE_VIDEO_EXT):
             continue
+        stem = path.rsplit(".", 1)[0]
+        cover = next((c for c in (f"{stem}_cover.jpg", f"{stem}.jpg")
+                      if c in names), None)
         files.append({"path": path, "size": item.get("size"),
-                      "modified": item.get("modified")})
+                      "modified": item.get("modified"), "cover": cover})
     files.sort(key=lambda f: f.get("modified") or 0, reverse=True)
     total = sum(int(f.get("size") or 0) for f in files)
     return {"ok": True, "files": files[:max(1, min(5000, int(limit)))],
             "total_bytes": total}
 
 
-@app.get("/api/timelapse/video")
-async def timelapse_video(path: str, request: Request):
-    """Stream one video, Range included so the player can seek.
+@app.get("/api/timelapse/stream")
+async def timelapse_stream(path: str, request: Request):
+    """Stream one file from the folder - a video or its cover.
+
+    Range is passed through so the player can seek.
 
     The browser asks for byte ranges; Moonraker already answers those, so
     the only job here is to pass the header down and the status back."""

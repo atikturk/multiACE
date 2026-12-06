@@ -3939,3 +3939,22 @@ html[data-theme="new"] .temperature-grid > .temperature-card .temperature-readon
   background: #000;
   border-radius: 6px;
 }
+
+.tl-thumb-col {
+  width: 84px;
+  padding-right: 0;
+}
+
+.tl-thumb {
+  display: block;
+  width: 64px;
+  height: 36px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: #000;
+}
+
+.tl-thumb-empty {
+  border: 1px dashed rgba(128, 128, 128, .3);
+  background: transparent;
+}

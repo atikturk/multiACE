@@ -31,6 +31,24 @@ class TestList:
         assert [f["path"] for f in body["files"]] == ["b.mp4", "a.mp4"]
         assert body["total_bytes"] == 350
 
+    def test_stills_are_hidden_and_become_the_thumbnail(self, client, main, monkeypatch):
+        # moonraker-timelapse drops "<name>.jpg" and "<name>_cover.jpg"
+        # beside every video; the list is videos only, with the cover.
+        async def fake_get(path):
+            return {"result": [
+                {"path": "kup.mp4", "size": 400, "modified": 20},
+                {"path": "kup.jpg", "size": 3, "modified": 19},
+                {"path": "kup_cover.jpg", "size": 30, "modified": 18},
+                {"path": "tek.mp4", "size": 500, "modified": 10},
+            ]}
+
+        monkeypatch.setattr(main, "_mr_get", fake_get)
+        body = client.get("/api/timelapse/files").json()
+        assert [f["path"] for f in body["files"]] == ["kup.mp4", "tek.mp4"]
+        assert body["files"][0]["cover"] == "kup_cover.jpg"
+        assert body["files"][1]["cover"] is None
+        assert body["total_bytes"] == 900
+
     def test_moonraker_down_is_reported(self, client, main, monkeypatch):
         async def boom(path):
             raise RuntimeError("down")
@@ -115,7 +133,7 @@ class TestVideo:
                 pass
 
         monkeypatch.setattr(main.httpx, "AsyncClient", _Client)
-        r = client.get("/api/timelapse/video", params={"path": "kup.mp4"},
+        r = client.get("/api/timelapse/stream", params={"path": "kup.mp4"},
                        headers={"Range": "bytes=0-1"})
         assert r.status_code == 206
         assert r.content == b"ab"

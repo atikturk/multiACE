@@ -1161,6 +1161,7 @@
                          :aria-label="t('ui.timelapse.select_all')"
                          @change="tlToggleAll()">
                 </th>
+                <th class="tl-thumb-col"></th>
                 <th>{{ t('ui.timelapse.name') }}</th>
                 <th class="tl-size">{{ t('ui.timelapse.size') }}</th>
                 <th class="tl-date">{{ t('ui.timelapse.modified') }}</th>
@@ -1172,6 +1173,11 @@
                 <td class="tl-check">
                   <input type="checkbox" :checked="!!tlTab.selected[f.path]"
                          @change="tlToggle(f.path)">
+                </td>
+                <td class="tl-thumb-col">
+                  <img v-if="f.cover" class="tl-thumb" :src="tlStreamSrc(f.cover)"
+                       alt="" loading="lazy">
+                  <span v-else class="tl-thumb tl-thumb-empty"></span>
                 </td>
                 <td>
                   <button class="tl-name" :title="f.path" @click="tlPlay(f.path)">
@@ -1195,7 +1201,7 @@
             <strong>{{ tlTab.playing }}</strong>
             <button class="tl-btn" @click="tlClose()">✕</button>
           </div>
-          <video :src="tlVideoSrc(tlTab.playing)" controls autoplay playsinline></video>
+          <video :src="tlStreamSrc(tlTab.playing)" controls autoplay playsinline></video>
         </div>
       </div>
     </section>
