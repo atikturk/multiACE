@@ -649,7 +649,9 @@ class TestState:
         assert j["total_duration_s"] == 4000.0
         assert j["total_layer"] == 643
 
-    def test_layer_comes_from_z_when_gcode_sends_none(self, client, printer):
+    def test_layer_ignores_z_when_it_disagrees_with_progress(self, client, printer):
+        # Purge and wipe moves park the nozzle at a Z far from the printed
+        # layer; the progress estimate wins over that outlier.
         printer.status = {"virtual_sdcard": {"progress": 0.25},
                           "print_stats": {"state": "printing", "print_duration": 600.0,
                                           "filename": "a.gcode"},
@@ -657,8 +659,19 @@ class TestState:
         printer.meta = {"estimated_time": 4000.0, "layer_count": 643,
                         "layer_height": 0.28, "first_layer_height": 0.2}
         j = client.get("/api/print-control").json()
-        assert j["current_layer"] == 18
+        assert j["current_layer"] == 161
         assert j["total_layer"] == 643
+
+    def test_layer_uses_z_when_it_matches_progress(self, client, printer):
+        # 18 of 643 layers is 2.8% of the file; Z 5.0 mm is layer 18 too.
+        printer.status = {"virtual_sdcard": {"progress": 0.028},
+                          "print_stats": {"state": "printing", "print_duration": 60.0,
+                                          "filename": "a.gcode"},
+                          "gcode_move": {"gcode_position": [0, 0, 5.0, 0]}}
+        printer.meta = {"layer_count": 643, "layer_height": 0.28,
+                        "first_layer_height": 0.2}
+        j = client.get("/api/print-control").json()
+        assert j["current_layer"] == 18
 
     def test_reported_layer_wins_over_z(self, client, printer):
         printer.status = {"virtual_sdcard": {"progress": 0.25},

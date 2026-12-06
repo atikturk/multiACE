@@ -3371,8 +3371,12 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
     if total_layer is None:
         total_layer = layer_count
     if current_layer is None and layer_count and state in ("printing", "paused"):
-        # Slicers that skip SET_PRINT_STATS_INFO still give the layer count
-        # and heights in the metadata; the nozzle's Z tells us where we are.
+        # Slicers that skip SET_PRINT_STATS_INFO leave the layer unknown.
+        # File progress gives a stable estimate; the nozzle Z is exact while
+        # printing but jumps during purge and wipe moves, so it only wins
+        # when it agrees with the estimate.
+        progress_layer = max(1, min(layer_count,
+                                    int(round(progress / 100.0 * layer_count))))
         pos = (status.get("gcode_move") or {}).get("gcode_position") or []
         try:
             z = float(pos[2])
@@ -3381,9 +3385,13 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
         except (TypeError, ValueError, IndexError):
             z = layer_height = 0.0
             first_height = 0.0
+        z_layer = None
         if z > 0 and layer_height > 0:
-            current_layer = max(1, min(layer_count,
-                                     1 + int(round(max(0.0, z - first_height) / layer_height))))
+            z_layer = max(1, min(layer_count,
+                                 1 + int(round(max(0.0, z - first_height) / layer_height))))
+        current_layer = (z_layer
+                         if z_layer is not None and abs(z_layer - progress_layer) <= 5
+                         else progress_layer)
     try:
         filament_used = round(float(stats.get("filament_used")), 1)
     except (TypeError, ValueError):
