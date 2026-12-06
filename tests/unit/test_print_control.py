@@ -615,15 +615,16 @@ class TestState:
                      ]}
 
     def test_readback_derives_remaining_from_file_progress(self, client, printer):
-        # Moonraker has no slicer estimate: total = elapsed / progress.
+        # Moonraker has no slicer estimate: total = printing time / progress.
         printer.status = {
             "virtual_sdcard": {"progress": 0.25},
             "print_stats": {"state": "printing", "print_duration": 600.0,
+                            "total_duration": 700.0,
                             "filament_used": 1234.5,
                             "info": {"current_layer": 10, "total_layer": 40}},
         }
         j = client.get("/api/print-control").json()
-        assert j["elapsed_s"] == 600.0
+        assert j["elapsed_s"] == 700.0
         assert j["progress"] == 25.0
         assert j["remaining_s"] == 1800.0
         assert j["total_duration_s"] == 2400.0
@@ -647,7 +648,7 @@ class TestState:
         printer.meta = {"estimated_time": 4000.0, "layer_count": 643,
                         "layer_height": 0.28, "first_layer_height": 0.2}
         j = client.get("/api/print-control").json()
-        assert j["remaining_s"] == 3000.0
+        assert j["remaining_s"] == 3400.0  # 4000 s of print - 600 s printed
         assert j["total_duration_s"] == 4000.0
         assert j["total_layer"] == 643
 
@@ -679,36 +680,59 @@ class TestState:
         printer.meta = {"estimated_time": 600.0, "layer_count": 100,
                         "layer_height": 0.2, "first_layer_height": 0.2}
         printer.status = {"virtual_sdcard": {"progress": 0.03},
-                          "print_stats": {"state": "printing", "print_duration": 120.0,
-                                          "filename": "p.gcode"},
+                          "print_stats": {"state": "printing", "print_duration": 2.0,
+                                          "total_duration": 302.0,
+                                          "filename": "p.gcode",
+                                          "info": {"current_layer": 1, "total_layer": 100}},
                           "gcode_move": {"gcode_position": [0, 0, 0.2, 0]}}
         j = client.get("/api/print-control").json()
-        assert j["total_duration_s"] == 720.0  # 600 s of print + 120 s of start gcode
-        assert j["remaining_s"] == 600.0
+        assert j["elapsed_s"] == 302.0      # wall clock, start gcode included
+        assert j["total_duration_s"] == 900.0  # 600 s of print + 300 s of start gcode
+        assert j["remaining_s"] == 598.0    # 600 s of print - 2 s printed
 
         printer.status = {"virtual_sdcard": {"progress": 0.5},
                           "print_stats": {"state": "printing", "print_duration": 300.0,
-                                          "filename": "p.gcode"},
-                          "gcode_move": {"gcode_position": [0, 0, 5.0, 0]}}
+                                          "total_duration": 600.0,
+                                          "filename": "p.gcode",
+                                          "info": {"current_layer": 50, "total_layer": 100}},
+                          "gcode_move": {"gcode_position": [0, 0, 10.0, 0]}}
         j = client.get("/api/print-control").json()
-        assert j["total_duration_s"] == 720.0
-        assert j["remaining_s"] == 420.0
+        assert j["total_duration_s"] == 900.0
+        assert j["remaining_s"] == 300.0
+
+    def test_remaining_freezes_while_paused(self, client, printer):
+        # print_duration stops on pause, so the countdown must stop too.
+        printer.meta = {"estimated_time": 600.0, "layer_count": 100,
+                        "layer_height": 0.2, "first_layer_height": 0.2}
+        printer.status = {"virtual_sdcard": {"progress": 0.4},
+                          "print_stats": {"state": "paused", "print_duration": 240.0,
+                                          "total_duration": 400.0,
+                                          "filename": "p.gcode",
+                                          "info": {"current_layer": 40, "total_layer": 100}},
+                          "gcode_move": {"gcode_position": [0, 0, 8.0, 0]}}
+        j = client.get("/api/print-control").json()
+        assert j["remaining_s"] == 360.0
+        assert j["elapsed_s"] == 400.0
 
     def test_second_print_of_the_same_file_measures_prep_again(self, client, printer):
         printer.meta = {"estimated_time": 600.0, "layer_count": 100,
                         "layer_height": 0.2, "first_layer_height": 0.2}
         printer.status = {"virtual_sdcard": {"progress": 0.03},
-                          "print_stats": {"state": "printing", "print_duration": 120.0,
-                                          "filename": "p.gcode"},
+                          "print_stats": {"state": "printing", "print_duration": 2.0,
+                                          "total_duration": 302.0,
+                                          "filename": "p.gcode",
+                                          "info": {"current_layer": 1, "total_layer": 100}},
                           "gcode_move": {"gcode_position": [0, 0, 0.2, 0]}}
         client.get("/api/print-control")
         printer.status = {"virtual_sdcard": {"progress": 0.02},
-                          "print_stats": {"state": "printing", "print_duration": 30.0,
-                                          "filename": "p.gcode"},
+                          "print_stats": {"state": "printing", "print_duration": 0.0,
+                                          "total_duration": 20.0,
+                                          "filename": "p.gcode",
+                                          "info": {"current_layer": 0, "total_layer": 100}},
                           "gcode_move": {"gcode_position": [0, 0, 20.0, 0]}}
         j = client.get("/api/print-control").json()
-        assert j["total_duration_s"] == 600.0
-        assert j["remaining_s"] == 588.0
+        assert j["total_duration_s"] == 600.0  # the old 300 s of prep is not reused
+        assert j["remaining_s"] == 600.0
 
     def test_zero_layer_is_reported_not_estimated(self, client, printer):
         # Moonraker keeps current_layer at 0 through the start gcode; that is

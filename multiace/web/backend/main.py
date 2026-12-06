@@ -3325,9 +3325,17 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
     stats = status.get("print_stats") or {}
     info = stats.get("info") or {}
     try:
-        elapsed_s = round(max(0.0, float(stats.get("print_duration") or 0)), 1)
+        # Wall clock since the print started, start gcode included: what the
+        # card shows as "elapsed".
+        elapsed_s = round(max(0.0, float(stats.get("total_duration") or 0)), 1)
     except (TypeError, ValueError, OverflowError):
         elapsed_s = None
+    try:
+        # Klipper only counts this while the toolhead is actually printing,
+        # so it lines up with the slicer's estimate and stops on pause.
+        print_s = round(max(0.0, float(stats.get("print_duration") or 0)), 1)
+    except (TypeError, ValueError, OverflowError):
+        print_s = 0.0
     try:
         progress = round(float(
             (status.get("virtual_sdcard") or {}).get("progress") or 0.0) * 100.0, 1)
@@ -3361,21 +3369,21 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
             return None
         return n if (n > 0 or (zero_ok and n == 0)) else None
 
-    # The start gcode (heat, home, mesh, purge) runs before the first layer
-    # and the slicer's estimate does not cover it, so the planned duration is
-    # that estimate plus the measured wait for layer 1.
+    # The start gcode (heat, home, mesh, purge) runs before the first layer:
+    # it shows up in the wall clock but not in print_duration, so the
+    # difference measured at layer 1 is the wait the slicer never counted.
     name = stats.get("filename") or ""
     prep_s = _PRINT_PREP.get(name) if name else None
-    if prep_s is not None and elapsed_s is not None and elapsed_s < prep_s:
+    if prep_s is not None and (elapsed_s or 0.0) < prep_s:
         prep_s = None  # the same file printed again
-    if prep_s is None and elapsed_s is not None and state in ("printing", "paused"):
+    if prep_s is None and state in ("printing", "paused"):
         if info.get("current_layer") is not None:
             on_first_layer = _layer(info.get("current_layer")) == 1
         else:
             on_first_layer = (z is not None and first_height > 0
                               and 0 < z <= first_height + 0.15)
         if on_first_layer:
-            prep_s = elapsed_s
+            prep_s = round(max(0.0, (elapsed_s or 0.0) - print_s), 1)
             if len(_PRINT_PREP) > 50:
                 _PRINT_PREP.clear()
             _PRINT_PREP[name] = prep_s
@@ -3383,20 +3391,15 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
     remaining_s = total_duration_s = finish_at = None
     if state in ("printing", "paused") and 0.0 < progress < 100.0:
         if slicer_total:
-            planned = slicer_total + (prep_s or 0.0)
-            if elapsed_s and prep_s is not None:
-                remaining_s = round(max(0.0, planned - elapsed_s), 1)
-            else:
-                # Layer 1 has not started yet: the estimate is all we have.
-                remaining_s = round(slicer_total * (1.0 - progress / 100.0), 1)
-            total_duration_s = round(planned, 1)
-        elif elapsed_s:
-            estimated_total = elapsed_s * 100.0 / progress
-            remaining_s = round(max(0.0, estimated_total - elapsed_s), 1)
-            total_duration_s = round(estimated_total, 1)
+            remaining_s = round(max(0.0, slicer_total - print_s), 1)
+            total_duration_s = round(slicer_total + (prep_s or 0.0), 1)
+        elif print_s:
+            estimated_total = print_s * 100.0 / progress
+            remaining_s = round(max(0.0, estimated_total - print_s), 1)
+            total_duration_s = round(estimated_total + (prep_s or 0.0), 1)
         if remaining_s is not None:
             finish_at = int(round(time.time() + remaining_s))
-    elif elapsed_s and progress >= 100.0:
+    elif print_s and progress >= 100.0:
         remaining_s = 0.0
         total_duration_s = elapsed_s
 
