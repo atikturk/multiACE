@@ -3455,7 +3455,11 @@ async def _stepper_temp_objects() -> list[str]:
     objects = (data.get("result") or {}).get("objects") or []
     found = [o for o in objects
              if isinstance(o, str) and o.startswith("tmc") and "stepper_" in o]
-    _STEPPER_TEMP_OBJECTS.extend(found)
+    # Two callers can reach this before the first query returns, and both
+    # would extend the list: dedupe, or every tile is drawn twice.
+    for obj in found:
+        if obj not in _STEPPER_TEMP_OBJECTS:
+            _STEPPER_TEMP_OBJECTS.append(obj)
     return _STEPPER_TEMP_OBJECTS
 
 def _stepper_axis(obj: str) -> str:

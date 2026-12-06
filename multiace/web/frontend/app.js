@@ -10992,6 +10992,7 @@ createApp({
     const gcodeCanvas = ref(null);
     let gcodeRenderer = null;
     let gcodeGen = 0;
+    let gcodeCanvasSize = "";
 
     const gcodeViewOptions = computed(() =>
       GCODE_VIEWS.map(v => ({key: v.key, label: t(v.labelKey)})));
@@ -11060,6 +11061,10 @@ createApp({
           try { gcodeRenderer.dispose(); } catch (e) {}
         }
         gcodeRenderer = new MultiAceGcodePreview.Renderer(gcodeCanvas.value);
+        // Size the canvas before the data lands: the camera frames against
+        // it, and a 300x150 default would leave the plate half off screen.
+        gcodeRenderer.resize();
+        gcodeCanvasSize = gcodeCanvasKey();
         gcodeRenderer.setData(data, (tool) => gcodeTab.colors[tool]
           || GCODE_FALLBACK_COLORS[tool % GCODE_FALLBACK_COLORS.length]);
         gcodeRenderer.setViewType(gcodeTab.viewType);
@@ -11067,7 +11072,6 @@ createApp({
         gcodeRenderer.setShowToolchanges(gcodeTab.showToolchanges);
         gcodeRenderer.setShowPlate(gcodeTab.showPlate);
         gcodeRenderer.setLayerRange(gcodeTab.layerLo, gcodeTab.layerHi);
-        gcodeRenderer.resize();
         gcodeRenderer.draw();
       } catch (e) {
         gcodeTab.error = String(e?.message || e);
@@ -11109,9 +11113,19 @@ createApp({
       gcodeApply(r => r.setPreset(name));
     }
 
+    function gcodeCanvasKey() {
+      const cv = gcodeCanvas.value;
+      return cv ? `${cv.width}x${cv.height}` : "";
+    }
+
     function gcodeResize() {
       if (!gcodeRenderer) return;
       gcodeRenderer.resize();
+      const key = gcodeCanvasKey();
+      if (key && key !== gcodeCanvasSize) {
+        gcodeCanvasSize = key;
+        gcodeRenderer.refit();
+      }
       gcodeRenderer.draw();
     }
 

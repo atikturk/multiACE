@@ -426,6 +426,12 @@ void main() {
     // buffers - colorForT is consulted per draw for the moving geometry
     // already, so only the cached toolchange markers need a rebuild here.
     setColorForT(fn) { this.colorForT = fn; this._buildToolchanges(); }
+    // Re-frame without touching the angles the user has chosen.
+    refit() {
+      this.cam.pan = [0, 0, 0];
+      this._frameCamera(true);
+    }
+
     setPreset(name) {
       if (name === "top")        { this.cam.yaw = -Math.PI / 2; this.cam.pitch = 1.5533; }
       else if (name === "front") { this.cam.yaw = -Math.PI / 2; this.cam.pitch = 0.0; }
@@ -487,7 +493,15 @@ void main() {
       this.cam.target = [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2,
                          (b.minZ + b.maxZ) / 2];
       const span = Math.max(b.maxX - b.minX, b.maxY - b.minY, b.maxZ - b.minZ, 1);
-      this.cam.dist = span * 2.1;
+      // Fit the model's bounding sphere to the NARROWER half-angle: on a
+      // portrait canvas that is the horizontal one, and a fixed 2.1x
+      // distance left the plate a third of the window on a wide one.
+      const c = this.canvas;
+      const aspect = (c && c.width && c.height) ? c.width / c.height : 1.6;
+      const vHalf = Math.tan(45 * Math.PI / 360);
+      const hHalf = vHalf * aspect;
+      const fit = span * 0.62 / Math.min(vHalf, hHalf);
+      this.cam.dist = Math.max(span * 1.1, fit);
       if (!keepAngles) this.cam.pan = [0, 0, 0];
     }
 

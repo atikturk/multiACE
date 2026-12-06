@@ -38,6 +38,25 @@ class TestDiscovery:
         assert asyncio.run(main._stepper_temp_objects()) == got
         assert len(calls) == 1
 
+    def test_two_concurrent_discoveries_do_not_double_the_tiles(self, main, monkeypatch):
+        # The state poll and the print-control call both ask before the
+        # first Moonraker answer lands; the list must stay unique or the
+        # UI draws each driver twice.
+        async def fake_get(path):
+            await asyncio.sleep(0)
+            return {"result": {"objects": ["tmc2240 stepper_x",
+                                           "tmc2240 stepper_y"]}}
+
+        monkeypatch.setattr(main, "_mr_get", fake_get)
+
+        async def both():
+            return await asyncio.gather(main._stepper_temp_objects(),
+                                        main._stepper_temp_objects())
+
+        asyncio.run(both())
+        assert main._STEPPER_TEMP_OBJECTS == ["tmc2240 stepper_x",
+                                              "tmc2240 stepper_y"]
+
     def test_a_failed_query_forgets_the_cached_objects(self, main, monkeypatch):
         main._STEPPER_TEMP_OBJECTS.extend(["tmc2240 stepper_x"])
         seen = []

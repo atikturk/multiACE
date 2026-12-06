@@ -3456,11 +3456,6 @@ html[data-theme="new"] .nt-picker > h3 .eject-lock-btn + .rfid-btn { margin-left
     max-width: none;
   }
 
-  /* Fixed 3 columns would leave 280px-wide tiles on a full-width panel:
-     let them pack instead. */
-  html[data-theme="new"] .temperature-grid {
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  }
 }
 
 /* ENHANCED_2_ONE_SCREEN_V1
@@ -3533,15 +3528,16 @@ html[data-theme="new"] .nt-picker > h3 .eject-lock-btn + .rfid-btn { margin-left
   }
 }
 
-/* The driver tiles sit on their own row under the heaters, two across.
-   A twelve-column grid expresses that without a second container: a
-   heater takes two columns, a driver six, so two drivers fill one row. */
+/* Four across, two rows: eight tiles twice the width of the six-across
+   packing. Two across would be roomier still, but four extra rows push
+   the card - and the chart under it - off a 1080p screen. The drivers
+   are appended last, so the two of them share the bottom row. */
 html[data-theme="new"] .temperature-grid {
-  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 html[data-theme="new"] .temperature-grid > .temperature-card {
-  grid-column: span 2;
+  grid-column: auto;
   min-width: 0;
   overflow: hidden;
 }
@@ -3555,28 +3551,17 @@ html[data-theme="new"] .temperature-grid > .temperature-card .temperature-readon
   text-overflow: ellipsis;
 }
 
-html[data-theme="new"] .temperature-grid > .temperature-kind-stepper {
-  grid-column: span 6;
-}
-
-@media (max-width: 700px) {
-  html[data-theme="new"] .temperature-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  html[data-theme="new"] .temperature-grid > .temperature-card,
-  html[data-theme="new"] .temperature-grid > .temperature-kind-stepper {
-    grid-column: auto;
-  }
-}
-
 /* ENHANCED_2_GCODE_VIEWER_V1 */
 .gcode-page {
   display: flex;
   gap: 12px;
   align-items: stretch;
-  min-height: calc(100vh - 190px);
+  /* The list scrolls inside the card; the page itself never does, so the
+     plate is on screen the moment a file opens. */
+  height: calc(100vh - 162px);
+  min-height: 380px;
   padding-top: 6px;
+  overflow: hidden;
 }
 
 .gcode-files {
@@ -3586,6 +3571,7 @@ html[data-theme="new"] .temperature-grid > .temperature-kind-stepper {
   flex-direction: column;
   gap: 8px;
   min-height: 0;
+  max-height: 100%;
   padding: 10px;
   border: 1px solid rgba(128, 128, 128, .28);
   border-radius: 10px;
@@ -3621,6 +3607,7 @@ html[data-theme="new"] .temperature-grid > .temperature-kind-stepper {
   list-style: none;
   margin: 0;
   padding: 0;
+  flex: 1 1 auto;
   overflow-y: auto;
   min-height: 0;
   display: flex;
@@ -3709,7 +3696,7 @@ html[data-theme="new"] .temperature-grid > .temperature-kind-stepper {
 .gcode-stage {
   position: relative;
   flex: 1 1 auto;
-  min-height: 320px;
+  min-height: 0;
   border: 1px solid rgba(128, 128, 128, .28);
   border-radius: 10px;
   overflow: hidden;
