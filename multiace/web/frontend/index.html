@@ -160,7 +160,12 @@
             <!-- Spool seen from the side: two flanges, the filament colour
                  as the core. Reads at a glance far better than a colour
                  chip, which is the one thing the AFC card does really well. -->
-            <span v-if="uiTheme === 'new'" class="nt-spool nt-spool-panel"><i></i><span class="nt-core"><span class="nt-fill"
+            <span v-if="uiTheme === 'new'" class="nt-spool nt-spool-panel" :class="{
+    'e2-spool-loading': slot.state === 'loading'
+      || panelSlotOp(panelAce.idx, slot.idx) === 'loading',
+    'e2-spool-unloading': slot.state === 'unloading'
+      || panelSlotOp(panelAce.idx, slot.idx) === 'unloading'
+  }"><i></i><span class="nt-core"><span class="nt-fill"
                   :style="{'--p': slotGaugePct(panelAce.idx, slot), '--c': gaugeColor(slot.color)}"></span></span><i></i></span>
             <svg v-else class="panel-spool" viewBox="0 0 24 34" aria-hidden="true">
               <rect x="0.5" y="1" width="6" height="32" rx="2.5"
@@ -371,7 +376,7 @@
     <button class="inbox-dismiss" @click="dismissInbox"
             :title="t('ui.inbox.dismiss')">&times;</button>
   </div>
-  <main v-if="!panelMode">
+  <main v-if="!panelMode" :class="{'main-control-wide': tab === 'control'}">
     <section v-if="tab==='dashboard' && state.mode === 'normal'" class="normal-mode-hint">
       <h3>{{ t('ui.dashboard.normal_mode_title') }}</h3>
       <p>{{ t('ui.dashboard.normal_mode_msg') }}</p>
@@ -384,24 +389,132 @@
       <p v-if="loadError" class="error">{{ loadError }}</p>
       <div class="status-row">
         <span class="pill" :class="'state-' + (state.printer_state || 'idle')">
-          {{ t('ui.dashboard.status_pill') }}: <strong>{{ state.printer_state || '-' }}</strong>
+          {{ t('ui.dashboard.status_pill') }}: <strong>{{ enhancedStateLabel(state.printer_state, 'printer') }}</strong>
         </span>
         <span class="pill">{{ t('ui.dashboard.active_pill') }}: <strong>MMU {{ dispIdx(state.active_device) }}</strong></span>
-        <span class="pill">{{ t('ui.dashboard.mode_pill') }}: <strong>{{ state.mode || '-' }}</strong></span>
+        <span class="pill">{{ t('ui.dashboard.mode_pill') }}: <strong>{{ enhancedStateLabel(state.mode, 'mode') }}</strong></span>
+        <!-- ENHANCED_2_UNLOAD_STATUS_BAR_V3 -->
+        <span v-if="uiTheme === 'new'" class="e2-status-action-cell">
+<span class="th-section-actions e2-status-operations">
+            <button class="unload-all-btn" @click="unloadAll()"
+                    :disabled="isPrinting" :title="isPrinting ? t('ui.dashboard.blocked_printing') : ''">{{ t('ui.dashboard.unload_all') }}</button>
+            <button class="cancel-unload-btn" @click="cancelUnloadAll()"
+                    :style="{visibility: anyUnloading ? 'visible' : 'hidden'}"
+                    :aria-hidden="!anyUnloading"
+                    :tabindex="anyUnloading ? 0 : -1"
+                    :title="t('ui.dashboard.cancel_unload_all')">✕</button>
+          </span>
+        </span>
       </div>
-      <div ref="wiringContainerEl" class="ace-th-wrap">
+      <div ref="wiringContainerEl" class="ace-th-wrap"
+           :class="{'e2-ace-sandwich': uiTheme === 'new'
+              && state.mode === 'multi'
+              && state.aces.filter(a => a.connected !== false).length >= 3}">
         <svg v-if="wiringPaths.length"
              class="wiring-overlay"
              :viewBox="wiringViewBox"
              preserveAspectRatio="none">
-          <path v-for="(p, i) in wiringPaths"
-                :key="i"
-                :d="p.d"
-                :stroke="p.color"
-                :stroke-width="p.width || 4"
-                fill="none"
-                :stroke-linecap="p.width === 2 ? 'square' : 'round'"
-                stroke-linejoin="miter"></path>
+          <!-- ENHANCED_2_PTFE_TUBE_V1 -->
+
+          <!-- ENHANCED_2_MULTIACE_PTFE_V1 -->
+          <template
+              v-for="p in wiringPaths.filter(x => x.kind === 'tube')"
+              :key="'tube-'+p.ace+'-'+p.slot+'-'+p.toolhead">
+            <path :d="p.d" fill="none" stroke="#40515b"
+                  :stroke-width="p.trunk ? 9 : 8"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+            <path :d="p.d" fill="none" stroke="#dce5e9"
+                  :stroke-width="p.trunk ? 6 : 5"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </template>
+<template v-for="p in wiringPaths.filter(x => x.kind !== 'tube' && x.kind !== 'junction')"
+                    :key="'wire-'+p.ace+'-'+p.slot+'-'+p.toolhead">
+
+            <!-- PTFE borunun koyu dış kenarı -->
+            <path v-if="uiTheme === 'new'"
+                  :d="p.d"
+                  stroke="#43545d"
+                  :stroke-width="(p.width || 2) + 8"
+                  fill="none"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="e2-ptfe-outer"></path>
+
+            <!-- Beyaz PTFE boru -->
+            <path v-if="uiTheme === 'new'"
+                  :d="p.d"
+                  stroke="#dce5e9"
+                  :stroke-width="(p.width || 2) + 5"
+                  fill="none"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="e2-ptfe-inner"></path>
+
+            <!-- Filamentin ince kontrast kenarı -->
+            <path v-if="uiTheme === 'new'"
+                  :d="p.d"
+                  stroke="#35424a"
+                  stroke-width="4"
+                  pathLength="100"
+                  fill="none"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="e2-filament-outline"
+                  :class="'e2-filament-' + enhancedWirePhase(p)"
+              v-if="enhancedWireFill(p) > 0"
+              :style="enhancedWireFill(p) < 1
+                ? {
+                    animation: 'none',
+                    strokeDasharray:
+                      (enhancedWireFill(p) * 100) + ' 100',
+                    strokeDashoffset: 0
+                  }
+                : {}"
+>
+            </path>
+
+            <!-- Gerçek filament rengi -->
+            <path :d="p.d"
+                  :stroke="p.color"
+                  :stroke-width="uiTheme === 'new' ? 2.8 : (p.width || 4)"
+                  pathLength="100"
+                  fill="none"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="e2-wire-base"
+                  :class="'e2-wire-' + enhancedWirePhase(p)"
+              v-if="enhancedWireFill(p) > 0"
+              :style="enhancedWireFill(p) < 1
+                ? {
+                    animation: 'none',
+                    strokeDasharray:
+                      (enhancedWireFill(p) * 100) + ' 100',
+                    strokeDashoffset: 0
+                  }
+                : {}"
+>
+            </path>
+
+            <!-- İşlem sırasında hareket eden ışıklı uç -->
+            <path v-if="uiTheme === 'new'
+                        && enhancedWirePhase(p) !== 'linked'"
+                  :d="p.d"
+                  stroke="#ffffff"
+                  stroke-width="3.2"
+                  pathLength="100"
+                  fill="none"
+                  stroke-linecap="round"
+                  class="e2-wire-flow"
+                  :class="'e2-wire-flow-' + enhancedWirePhase(p)">
+            </path>
+          </template>
+          <circle
+              v-for="p in wiringPaths.filter(x => x.kind === 'junction')"
+              :key="'junction-'+p.toolhead"
+              :cx="p.x" :cy="p.y" r="4"
+              fill="#dce5e9" stroke="#40515b"
+              stroke-width="1.5"/>
+
         </svg>
         <h3>{{ t('ui.dashboard.aces') }}</h3>
         <p v-if="visibleAces.length === 0 && !loadError" class="muted">
@@ -441,7 +554,7 @@
                 <span v-if="typeof ace.humidity === 'number'" class="ace-humidity">
                   · {{ Math.round(ace.humidity) }} %rH
                 </span>
-                <span v-if="ace.status" class="ace-state-text"> · {{ ace.status }}</span>
+                <span v-if="ace.status" class="ace-state-text"> · {{ enhancedStateLabel(ace.status, 'ace') }}</span>
                 </template>
               </span>
               <span class="ace-card-actions" @click.stop>
@@ -466,7 +579,12 @@
                   <span v-if="uiTheme === 'new'" class="nt-slot-img">
                     <span class="nt-slot-n">S{{ dispIdx(slot.idx) }}</span>
                     <span class="nt-slot-pct" v-if="slotGaugeLabel(ace.idx, slot)">{{ slotGaugeLabel(ace.idx, slot) }}</span>
-                    <span class="nt-spool"><i></i><span class="nt-core"><span class="nt-fill"
+                    <span class="nt-spool" :class="{
+    'e2-spool-loading': slot.state === 'loading'
+      || panelSlotOp(ace.idx, slot.idx) === 'loading',
+    'e2-spool-unloading': slot.state === 'unloading'
+      || panelSlotOp(ace.idx, slot.idx) === 'unloading'
+  }"><i></i><span class="nt-core"><span class="nt-fill"
                           :style="{'--p': slotGaugePct(ace.idx, slot), '--c': gaugeColor(slot.color)}"></span></span><i></i></span>
                   </span>
                   <span class="slot-num">{{ dispIdx(slot.idx) }}</span>
@@ -520,6 +638,14 @@
                           :aria-label="t('ui.dashboard.eject')"><span class="ej-sym">&#x23CF;&#xFE0E;</span></button>
                 </div>
               </div>
+            </div>
+            <!-- ENHANCED_2_ACE_VISUAL_V1 -->
+            <div v-if="uiTheme === 'new'"
+                 class="e2-device-plinth" aria-hidden="true">
+              <span class="e2-device-vents"></span>
+              <span class="e2-device-brand">ACE {{ dispIdx(ace.idx) }}</span>
+              <span class="e2-device-indicator"
+                    :class="{'e2-device-online': ace.connected === true}"></span>
             </div>
             <transition name="dry-fade">
               <div v-if="dryPanelOpen(ace.idx) && aceHasDryer(ace)" class="dry-panel" @click.stop>
@@ -635,7 +761,7 @@
                right edge into the middle the moment the cancel appeared. And
                the cancel is always rendered, only hidden - v-if would resize
                the box and shift the neighbour again. -->
-          <span class="th-section-actions">
+          <span v-if="uiTheme !== 'new'" class="th-section-actions">
             <button class="unload-all-btn" @click="unloadAll()"
                     :disabled="isPrinting" :title="isPrinting ? t('ui.dashboard.blocked_printing') : ''">{{ t('ui.dashboard.unload_all') }}</button>
             <button class="unload-all-btn ej-all-btn" @click="ejectAll()"
@@ -651,6 +777,8 @@
           <article v-for="t_ in state.toolheads" :key="t_.idx"
                    :ref="el => setThEl(t_.idx, el)"
                    class="toolhead-card"
+                   :style="{'--th-accent': t_.color
+                       ? gaugeColor(t_.color) : '#64727b'}"
                    :class="{empty: !t_.module_exist, present: t_.head_source_known && !t_.load_failed, 'load-failed': t_.load_failed, unknown: !t_.head_source_known && t_.filament_at_extruder && !t_.manual && !t_.feeder, manual: t_.manual, feeder: t_.feeder, 'feeder-empty': t_.feeder && !t_.filament_detected, 'op-loading': toolheadOps[t_.idx] === 'loading', 'op-unloading': toolheadOps[t_.idx] === 'unloading', 'nt-head': state.mode === 'head', 'nt-set-open': !!thSettingsOpen[t_.idx]}">
             <h2>T{{ dispIdx(t_.idx) }}<em v-if="uiTheme === 'new' && state.mode === 'head' && t_.module_exist"
                 class="nt-th-tag" :class="{'nt-tag-feeder': t_.feeder}">{{ t_.feeder ? t('ui.dashboard.feeder') : 'MMU ' + dispIdx(headAceOf(t_.idx)) }}</em>
@@ -664,6 +792,112 @@
                     :style="{background: t_.color}"></span>
             </h2>
             <span v-if="uiTheme === 'new'" class="nt-th-mat">{{ headGaugeText(t_) || '\u00a0' }}</span>
+            <!-- ENHANCED_2_TOOLHEAD_U1_V1 -->
+            <span v-if="uiTheme === 'new'"
+                  class="e2-u1-head"
+                  :class="{
+                    'e2-u1-loaded': t_.filament_at_extruder === true,
+                    'e2-u1-moving': !!toolheadOps[t_.idx],
+                    'e2-u1-fault': !!t_.load_failed
+                  }"
+                  :style="{'--e2-filament': gaugeColor(t_.color)}"
+                  aria-hidden="true">
+              <svg viewBox="0 0 96 122" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="u1BodyFront" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0" stop-color="#f7f8f9"/>
+                    <stop offset=".52" stop-color="#d7dadd"/>
+                    <stop offset="1" stop-color="#b7bcc1"/>
+                  </linearGradient>
+                  <linearGradient id="u1BodySide" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0" stop-color="#e6e8eb"/>
+                    <stop offset=".6" stop-color="#c5c9ce"/>
+                    <stop offset="1" stop-color="#aeb4ba"/>
+                  </linearGradient>
+                  <radialGradient id="u1Lens" cx=".5" cy=".45" r=".6">
+                    <stop offset="0" stop-color="#ffd84b"/>
+                    <stop offset=".55" stop-color="#f2b818"/>
+                    <stop offset="1" stop-color="#a56a00"/>
+                  </radialGradient>
+                </defs>
+
+                <!-- filament entry -->
+                <path class="e2-u1-filament"
+                      d="M48 0 V20"
+                      stroke="var(--e2-filament)"
+                      stroke-width="4.5"
+                      stroke-linecap="round"
+                      fill="none"/>
+
+                <!-- top carriage -->
+                <rect x="23" y="8" width="50" height="10" rx="2"
+                      fill="#26343c" stroke="#5d727d" />
+                <rect x="40" y="2" width="16" height="11" rx="3"
+                      fill="#1c272d" stroke="#71848f"/>
+
+                <!-- rear rail hint -->
+                <rect x="69" y="24" width="18" height="56" rx="4"
+                      fill="#11181d" opacity=".95"/>
+                <rect x="73" y="29" width="10" height="46" rx="3"
+                      fill="#2a3942"/>
+
+                <!-- body -->
+                <path d="M27 18
+                         L64 18
+                         Q72 18 76 25
+                         L76 90
+                         Q76 98 68 103
+                         L29 103
+                         Q20 100 19 91
+                         L19 28
+                         Q19 21 27 18 Z"
+                      fill="url(#u1BodyFront)"
+                      stroke="#8e959b"
+                      stroke-width="1.2"/>
+
+                <!-- side volume -->
+                <path d="M64 18
+                         Q78 20 83 30
+                         L83 86
+                         Q81 96 68 103
+                         L68 26
+                         Q68 21 64 18 Z"
+                      fill="url(#u1BodySide)"
+                      stroke="#92979c"
+                      stroke-width="1"/>
+
+                <!-- body seam -->
+                <path d="M24 56 H72" stroke="#c3c7cb" stroke-width="1" opacity=".55"/>
+                <path d="M24 57 H72" stroke="#9ea5ab" stroke-width="1" opacity=".35"/>
+
+                <!-- logo bar area (text yok, sadece alan hissi) -->
+                <rect x="30" y="34" width="27" height="8" rx="2"
+                      fill="#d3d7da" opacity=".75"/>
+
+                <!-- front lens bezel -->
+                <circle cx="48" cy="59" r="18"
+                        fill="#5f4a25" opacity=".85"/>
+                <circle cx="48" cy="59" r="16"
+                        fill="#7f5a12"/>
+                <circle cx="48" cy="59" r="13.5"
+                        fill="url(#u1Lens)"
+                        stroke="#ffd86b"
+                        stroke-width="1.1"/>
+
+                <!-- status light -->
+                <circle class="e2-u1-led" cx="67" cy="28" r="3.1"/>
+
+                <!-- nozzle block -->
+                <rect x="37" y="100" width="22" height="8" rx="2"
+                      fill="#8a9198" stroke="#5d646b"/>
+                <path d="M41 108 H55 L52 115 H44 Z"
+                      fill="#d2b078" stroke="#876945"/>
+                <path d="M46 115 H50 L49 121 H47 Z"
+                      fill="#e3bf83" stroke="#876945"/>
+              </svg>
+            </span>
+
+
             <span v-if="uiTheme === 'new' && !t_.feeder && !t_.manual" class="nt-spool nt-spool-th"><i></i><span class="nt-core"><span class="nt-fill"
                   :style="{'--p': headGaugePct(t_), '--c': gaugeColor(t_.color)}"></span></span><i></i></span>
             <!-- The tile is a SIBLING of the title, not inside it: in the h2
@@ -693,7 +927,7 @@
               <span class="muted">{{ toolheadOps[t_.idx] === 'loading' ? t('ui.dashboard.load') : t('ui.dashboard.unload') }}…</span>
             </p>
             <p class="meta" v-else-if="t_.head_source_known">
-              <span v-if="t_.ace != null && t_.slot != null">MMU {{ dispIdx(t_.ace) }} / Slot {{ dispIdx(t_.slot) }}</span>
+              <span v-if="t_.ace != null && t_.slot != null">MMU {{ dispIdx(t_.ace) }} / {{ t('ui.enhanced_status.slot') }} {{ dispIdx(t_.slot) }}</span>
               <span v-if="t_.material && !t_.load_failed" class="th-meta-mat"> · {{ t_.material }}</span>
               <span v-if="t_.load_failed" class="error-inline"
                     :title="t('ui.dashboard.load_failed_hint')"> · {{ t('ui.dashboard.load_failed') }}</span>
@@ -710,7 +944,14 @@
               <span class="muted">{{ t('ui.common.empty') }}</span>
             </p>
             <p class="meta meta-channel" v-if="t_.channel_state">
-              <code>{{ t_.channel_state }}</code>
+              <code :title="t_.channel_state">{{ (
+  t_.channel_state === 'preload_finish' &&
+  t_.filament_at_extruder === true &&
+  t_.filament_detected === true &&
+  t_.head_source_known === true &&
+  !t_.load_failed &&
+  (!t_.channel_error || t_.channel_error === 'ok')
+) ? t('ui.dashboard.head_loaded') : enhancedStateLabel(t_.channel_state, 'channel') }}</code>
               <span v-if="t_.channel_error && t_.channel_error !== 'ok'" class="error-inline">
                 · {{ t_.channel_error }}
               </span>
@@ -1710,6 +1951,244 @@
           </template>
         </div>
 
+      <!-- Enhanced 2.0: restored PAXX print card -->
+<!-- MultiACE Enhanced — Print Control Center -->
+        <section
+          class="print-control-center"
+          :class="'print-state-' + enhancedPrintStateClass(enhancedPrintStatus.state)">
+
+          <div class="print-control-accent"></div>
+
+          <header class="print-control-header">
+            <div>
+              <span class="print-control-eyebrow">{{ "BASKI KONTROL MERKEZİ" }}</span>
+              <h2>{{ "Baskı Durumu" }}</h2>
+            </div>
+
+            <span
+              class="print-status-badge"
+              :class="enhancedPrintStateClass(enhancedPrintStatus.state)">
+              <i></i>
+              {{ enhancedPrintStateLabel(enhancedPrintStatus.state) }}
+            </span>
+          </header>
+
+          <template v-if="enhancedPrintActive">
+            <div class="print-job-row">
+              <div class="print-file-block">
+                <span class="print-file-label">{{ "AKTİF DOSYA" }}</span>
+                <strong :title="enhancedPrintStatus.filename">
+                  {{ enhancedFormatPrintFilename(enhancedPrintStatus.filename) }}
+                </strong>
+              </div>
+
+              <strong class="print-percent">
+                {{ Number(enhancedPrintStatus.progress_percent || 0).toFixed(1) }}%
+              </strong>
+            </div>
+
+            <div
+              class="print-progress-track"
+              role="progressbar"
+              :aria-valuenow="Number(enhancedPrintStatus.progress_percent || 0)"
+              aria-valuemin="0"
+              aria-valuemax="100">
+              <div
+                class="print-progress-fill"
+                :style="enhancedPrintProgressStyle">
+              </div>
+            </div>
+
+            <div class="print-metrics-grid">
+              <div class="print-metric">
+                <span>{{ "GEÇEN SÜRE" }}</span>
+                <strong>
+                  {{ enhancedFormatPrintTime(enhancedPrintStatus.print_duration) }}
+                </strong>
+              </div>
+
+              <div class="print-metric">
+                <span>{{ "KALAN SÜRE" }}</span>
+                <strong>
+                  {{ enhancedFormatPrintTime(enhancedPrintStatus.remaining_time) }}
+                </strong>
+              </div>
+
+              <div class="print-metric">
+                <span>{{ "TAHMİNİ BİTİŞ" }}</span>
+                <strong>
+                  {{ enhancedFormatFinishTime(enhancedPrintStatus.estimated_finish) }}
+                </strong>
+              </div>
+
+              <div class="print-metric">
+                <span>{{ "KATMAN" }}</span>
+                <strong>
+                  <template v-if="enhancedPrintStatus.current_layer != null">
+                    {{ enhancedPrintStatus.current_layer }}
+                    <template v-if="enhancedPrintStatus.total_layer != null">
+                      / {{ enhancedPrintStatus.total_layer }}
+                    </template>
+                  </template>
+                  <template v-else>–</template>
+                </strong>
+              </div>
+
+              <div class="print-metric">
+                <span>{{ "KULLANILAN FİLAMENT" }}</span>
+                <strong>
+                  {{ enhancedFormatFilamentUsed(enhancedPrintStatus.filament_used) }}
+                </strong>
+              </div>
+
+              <div class="print-metric">
+                <span>{{ "TOPLAM BASKI SÜRESİ" }}</span>
+                <strong>
+                  {{ enhancedFormatPrintTime(enhancedPrintStatus.total_duration) }}
+                </strong>
+              </div>
+            </div>
+
+            <div
+              class="active-print-filament"
+              :class="{unavailable: !enhancedActivePrintFilament}"
+              :style="enhancedActiveFilamentColorStyle()">
+
+              <div class="active-filament-heading">
+                <span class="active-filament-eyebrow">
+                  {{ "AKTİF FİLAMENT" }}
+                </span>
+
+                <strong>
+                  {{ enhancedActiveFilamentTitle() }}
+                </strong>
+              </div>
+
+              <template v-if="enhancedActivePrintFilament">
+                <div class="active-filament-location">
+                  <span class="active-filament-color"></span>
+
+                  <div>
+                    <small>{{ "KAYNAK" }}</small>
+                    <strong>
+                      ACE {{ dispIdx(enhancedActivePrintFilament.ace) }}
+                      ·
+                      {{ "Yuva" }} {{ dispIdx(enhancedActivePrintFilament.slot) }}
+                    </strong>
+                  </div>
+                </div>
+
+                <div class="active-filament-detail">
+                  <small>{{ "MALZEME" }}</small>
+                  <strong>
+                    {{ enhancedActivePrintFilament.material || "Bilinmiyor" }}
+                  </strong>
+                </div>
+
+                <div class="active-filament-detail">
+                  <small>{{ "MARKA" }}</small>
+                  <strong>
+                    {{ enhancedActivePrintFilament.vendor || "Bilinmiyor" }}
+                  </strong>
+                </div>
+
+                <div
+                  v-if="enhancedActivePrintFilament.spool_id != null"
+                  class="active-filament-detail">
+                  <small>Spoolman</small>
+                  <strong>
+                    Spool #{{ enhancedActivePrintFilament.spool_id }}
+                  </strong>
+                </div>
+
+                <div
+                  v-if="enhancedActivePrintFilament.remaining_weight != null"
+                  class="active-filament-detail">
+                  <small>{{ "KALAN AĞIRLIK" }}</small>
+                  <strong>
+                    {{
+                      Math.round(
+                        Number(enhancedActivePrintFilament.remaining_weight) || 0
+                      )
+                    }} g
+                  </strong>
+                </div>
+              </template>
+
+              <div v-else class="active-filament-empty">
+                {{ "Aktif ACE yuvası belirlenemedi" }}
+              </div>
+            </div>
+
+            <p
+              v-if="enhancedPrintStatus.message"
+              class="print-status-message">
+              {{ enhancedPrintStatus.message }}
+            </p>
+
+            <div class="print-control-actions">
+              <button
+                v-if="String(enhancedPrintStatus.state).toLowerCase() === 'printing'"
+                class="print-action pause"
+                @click="sendPrintControl('pause')"
+                :disabled="!!printCtlBusy">
+                <span class="print-action-icon">Ⅱ</span>
+                <span>
+                  <small>
+                    {{ printCtlBusy === 'pause' ? "Lütfen bekleyin" : "BASKI KONTROLÜ" }}
+                  </small>
+                  <strong>
+                    {{ printCtlBusy === 'pause' ? "Duraklatılıyor" : "Duraklat" }}
+                  </strong>
+                </span>
+              </button>
+
+              <button
+                v-if="String(enhancedPrintStatus.state).toLowerCase() === 'paused'"
+                class="print-action resume"
+                @click="sendPrintControl('resume')"
+                :disabled="!!printCtlBusy">
+                <span class="print-action-icon">▶</span>
+                <span>
+                  <small>
+                    {{ printCtlBusy === 'resume' ? "Lütfen bekleyin" : "BASKI KONTROLÜ" }}
+                  </small>
+                  <strong>
+                    {{ printCtlBusy === 'resume' ? "Devam ettiriliyor" : "Devam Et" }}
+                  </strong>
+                </span>
+              </button>
+
+              <button
+                class="print-action cancel"
+                @click="printCtlCancel"
+                :disabled="!!printCtlBusy">
+                <span class="print-action-icon">■</span>
+                <span>
+                  <small>
+                    {{ printCtlBusy === 'cancel' ? "Lütfen bekleyin" : "DİKKAT" }}
+                  </small>
+                  <strong>
+                    {{ printCtlBusy === 'cancel' ? "İptal ediliyor" : "Baskıyı İptal Et" }}
+                  </strong>
+                </span>
+              </button>
+            </div>
+          </template>
+
+          <div v-else class="print-idle-state">
+            <div class="print-idle-icon">
+              <span></span>
+            </div>
+
+            <div>
+              <strong>{{ "Aktif baskı yok" }}</strong>
+              <p>{{ "Yazıcı yeni baskı için hazır." }}</p>
+            </div>
+          </div>
+        </section>
+      </div>
+
         <div class="control-print">
           <h3>{{ t('ui.control.print') }}</h3>
           <p v-if="printCtlError" class="error small">{{ printCtlError }}</p>
@@ -1720,6 +2199,7 @@
             <span v-if="printCtl.filename" class="muted small pc-file">{{ printCtl.filename }}</span>
             <span v-if="printCtl.message" class="muted small">{{ printCtl.message }}</span>
           </div>
+
 
           <label class="pc-row">
             <span>{{ t('ui.control.speed') }}</span>
@@ -1889,7 +2369,87 @@
             <span v-else class="restart-manual">{{ t('ui.restart.printer_manual') }}</span>
           </div>
         </div>
-      </div>
+
+      <!-- Enhanced 2.0: restored PAXX temperature card -->
+<!-- MultiACE Enhanced V5 Temperature Panel -->
+        <section class="temperature-panel">
+          <div class="temperature-panel-header">
+            <div>
+              <span class="temperature-panel-eyebrow">{{ t('ui.controls.thermal') }}</span>
+              <h2>{{ t('ui.controls.temperature_control') }}</h2>
+            </div>
+
+            <span class="temperature-live-badge">
+              ● {{ t('ui.controls.live') }}
+            </span>
+          </div>
+
+          <div class="temperature-grid">
+            <article
+              v-for="temp in enhancedTemperatures"
+              :key="temp.object"
+              class="temperature-card"
+              :class="'temperature-kind-' + temp.kind">
+
+              <div class="temperature-card-head">
+                <strong>{{ enhancedTemperatureDisplayLabel(temp) }}</strong>
+
+                <span class="temperature-current">
+                  {{ enhancedFormatTemperature(temp.temperature) }} °C
+                </span>
+              </div>
+
+              <div
+                v-if="enhancedTemperatureControllable(temp)"
+                class="temperature-target-row">
+
+                <label>
+                  <small>{{ t('ui.controls.target') }}</small>
+
+                  <span class="temperature-input-wrap">
+                    <input
+                      type="number"
+                      min="0"
+                      max="350"
+                      step="1"
+                      :value="enhancedTemperatureDraftValue(temp)"
+                      :disabled="!!enhancedTemperatureBusy[temp.object]"
+                      @input="enhancedSetTemperatureDraft(temp, $event.target.value)"
+                      @keyup.enter="enhancedSetTemperature(temp, enhancedTemperatureDraftValue(temp))">
+                    <span>°C</span>
+                  </span>
+                </label>
+
+                <button
+                  class="temperature-set-btn"
+                  :disabled="!!enhancedTemperatureBusy[temp.object]"
+                  @click="enhancedSetTemperature(
+                    temp,
+                    enhancedTemperatureDraftValue(temp)
+                  )">
+
+                  {{
+                    enhancedTemperatureBusy[temp.object]
+                      ? '...'
+                      : t('ui.controls.set')
+                  }}
+                </button>
+              </div>
+
+              <div
+                v-else
+                class="temperature-readonly">
+
+                <small>{{ t('ui.controls.ambient_sensor') }}</small>
+                <strong>
+                  {{ enhancedFormatTemperature(temp.temperature) }} °C
+                </strong>
+              </div>
+
+            </article>
+          </div>
+        </section>
+
 
       <div class="control-console">
         <h3>{{ t('ui.control.console') }}</h3>
@@ -1907,6 +2467,230 @@
             {{ t('ui.control.console_follow') }}
           </label>
           <button @click="loadConsole">{{ t('ui.common.reload') }}</button>
+        </div>
+
+        <form class="console-send-form" @submit.prevent="sendConsoleCommand">
+          <input type="text" v-model="consoleCommand"
+                 placeholder="Klipper komutu (ör. M105)"
+                 aria-label="Klipper komutu"
+                 autocomplete="off" spellcheck="false"
+                 :disabled="consoleCommandBusy"
+                 maxlength="512">
+          <button type="submit"
+                  :disabled="consoleCommandBusy || !consoleCommand.trim()">
+            {{ consoleCommandBusy ? 'Gönderiliyor…' : 'Gönder' }}
+          </button>
+        </form>
+        <p v-if="consoleCommandError" class="error small">
+          {{ consoleCommandError }}
+        </p>
+      </div>
+
+      <!-- ENHANCED_2_MOTION_BELOW_CONSOLE_V1 -->
+<!-- ENHANCED_2_THERMAL_MOTION_ROW_V1 -->
+<section class="enh-motion-card">
+
+  <header class="enh-motion-header">
+    <div>
+      <span class="enh-motion-eyebrow">KONTROL</span>
+      <h2>{{ t('ui.enhanced_motion.title') }}</h2>
+    </div>
+
+    <span v-if="motionCtl.mock" class="enh-motion-demo">
+      DEMO
+    </span>
+  </header>
+
+  <div class="enh-motion-toolbar">
+    <button type="button"
+            :disabled="!motionReady || motionBusy"
+            @click="sendMotion('home')">
+      {{ t('ui.enhanced_motion.home_all') }}
+    </button>
+
+    <button type="button"
+            :disabled="!motionReady || motionBusy"
+            @click="sendMotion('motors_off')">
+      {{ t('ui.enhanced_motion.motors_off') }}
+    </button>
+  </div>
+
+  <p v-if="!motionReady" class="enh-motion-hint">
+    {{ t('ui.enhanced_motion.unavailable') }}
+  </p>
+
+  <p v-else-if="!['X','Y','Z'].every(motionHomed)"
+     class="enh-motion-hint">
+    {{ t('ui.enhanced_motion.home_first') }}
+  </p>
+
+  <div class="enh-motion-grid">
+
+    <div v-for="axis in ['X','Y','Z']"
+         :key="axis"
+         class="enh-motion-axis">
+
+      <div class="enh-motion-axis-head">
+        <strong>{{ axis }}</strong>
+
+        <span :class="{homed: motionHomed(axis)}">
+          {{ motionHomed(axis)
+             ? t('ui.enhanced_motion.homed')
+             : t('ui.enhanced_motion.not_homed') }}
+        </span>
+
+        <button type="button"
+                :disabled="!motionReady || motionBusy"
+                @click="sendMotion('home', axis)">
+          Home {{ axis }}
+        </button>
+      </div>
+
+      <div class="enh-motion-steps">
+        <button v-for="step in motionSteps(axis)"
+                :key="axis + '-' + step"
+                type="button"
+                :disabled="!motionReady || motionBusy || !motionHomed(axis)"
+                @click="sendMotion('jog', axis, step)">
+          {{ step > 0 ? '+' : '' }}{{ step }}
+        </button>
+      </div>
+
+    </div>
+  </div>
+
+  <p v-if="motionNotice" class="enh-motion-notice">
+    {{ motionNotice }}
+  </p>
+
+  <p v-if="motionError" class="enh-motion-error">
+    {{ motionError }}
+  </p>
+
+</section>
+
+    </section>
+
+
+    <!-- ENHANCED_2_MACROS_TAB_V1 -->
+    <section v-show="tab==='enhanced_macros'"
+             class="enhanced-macros-tab">
+      <header class="em-head">
+        <div>
+          <h2>{{ t('ui.enhanced_macros.title') }}</h2>
+          <span class="muted small">
+            {{ macroState.counts.visible }}
+            {{ t('ui.enhanced_macros.available') }}
+          </span>
+        </div>
+
+        <div class="em-actions">
+          <input type="search"
+                 v-model="macroState.query"
+                 :placeholder="t('ui.enhanced_macros.search')">
+          <button @click="macroToggleAll(true)">
+            {{ t('ui.enhanced_macros.expand') }}
+          </button>
+          <button @click="macroToggleAll(false)">
+            {{ t('ui.enhanced_macros.collapse') }}
+          </button>
+          <button @click="loadEnhancedMacros"
+                  :disabled="macroState.loading">
+            {{ t('ui.common.reload') }}
+          </button>
+        </div>
+      </header>
+
+      <p v-if="macroState.error" class="error">
+        {{ macroState.error }}
+      </p>
+      <p v-if="macroState.notice" class="em-notice">
+        {{ macroState.notice }}
+      </p>
+      <p v-if="macroState.loading" class="muted">
+        {{ t('ui.enhanced_macros.loading') }}
+      </p>
+
+      <div v-for="group in macroCategories"
+           :key="group.key"
+           class="em-group">
+        <button type="button"
+                class="em-group-header"
+                :aria-expanded="macroOpen[group.key]"
+                @click="macroOpen[group.key] = !macroOpen[group.key]">
+          <span>
+            {{ macroOpen[group.key] ? '▾' : '▸' }}
+            {{ t(group.label) }}
+          </span>
+          <span class="em-count">
+            {{ macroShown(group.key).length }}
+          </span>
+        </button>
+
+        <div v-show="macroOpen[group.key]" class="em-grid">
+
+<!-- ENHANCED_2_MACRO_PARAMS_V3 -->
+<div v-for="item in macroShown(group.key)"
+     :key="item.object || item.name"
+     class="em-macro-unit"
+     :class="{'em-expanded': macroExpanded === item.name}">
+
+  <button type="button"
+          class="em-macro"
+          :disabled="!!macroState.sending"
+          :aria-expanded="macroFields(item).length
+            ? macroExpanded === item.name : undefined"
+          @click="macroToggle(item)">
+    <span>{{ item.name }}</span>
+    <span v-if="macroFields(item).length">
+      {{ macroExpanded === item.name ? '▴' : '▾' }}
+    </span>
+  </button>
+
+  <div v-if="macroExpanded === item.name &&
+             macroFields(item).length"
+       class="em-param-panel">
+
+    <label v-for="field in macroFields(item)"
+           :key="field.key">
+      <span>
+        {{ field.key }}
+        <b v-if="field.required">*</b>
+      </span>
+
+      <select v-if="field.options"
+              v-model="macroParamValues[item.name][field.key]">
+        <option value="">
+          {{ t('ui.enhanced_macro_params.choose') }}
+        </option>
+        <option v-for="option in field.options"
+                :key="option"
+                :value="option">
+          {{ option }}
+        </option>
+      </select>
+
+      <input v-else
+             type="number"
+             step="any"
+             v-model="macroParamValues[item.name][field.key]"
+             :placeholder="t('ui.enhanced_macro_params.optional')">
+    </label>
+
+    <button type="button"
+            class="em-param-run"
+            :disabled="!!macroState.sending"
+            @click="runEnhancedMacro(item, true)">
+      {{ t('ui.enhanced_macro_params.run') }}
+    </button>
+  </div>
+</div>
+
+
+          <p v-if="!macroShown(group.key).length"
+             class="muted small em-empty">
+            {{ t('ui.enhanced_macros.empty') }}
+          </p>
         </div>
       </div>
     </section>
@@ -2145,6 +2929,11 @@
           state.spoollink ? t('ui.spools.mode_spoollink') : t('ui.spools.mode_spoolman') }}</span>
       </h2>
       <p class="muted small">{{ t('ui.spools.hint') }}</p>
+      <a id="enhanced-spoolman-manager-link" href="api/spoolman/manager"
+         target="_blank" rel="noopener noreferrer"
+         style="display:inline-flex;align-items:center;gap:6px;margin:0 0 13px 0;padding:7px 12px;
+                color:#f5a340;border:1px solid #a36d32;border-radius:6px;text-decoration:none;
+                font-size:13px;font-weight:600;background:rgba(245,163,64,.08)">Spoolman Envanteri ↗</a>
       <!-- One row for everything: while adding it FILTERS the table live,
            and it turns into the edit form for a row. Field order
            follows the display: label, colour, material, vendor, subtype. -->
@@ -2977,6 +3766,9 @@
         {{ t('ui.config.update_managed') }}
       </p>
       <div class="update-card" v-else>
+        <p v-if="!updateState.applyReady" class="muted small">
+          {{ t('ui.config.update_policy_pending') }}
+        </p>
         <div class="update-row debug-row"
              :class="debugState.enabled ? 'debug-on' : 'debug-off'">
           <span>
@@ -3011,7 +3803,7 @@ reboot</pre>
                : t('ui.config.update_check_btn') }}
           </button>
           <button @click="updateApply()"
-                  :disabled="updateState.busy || !debugState.enabled"
+                  :disabled="updateState.busy || !debugState.enabled || !updateState.applyReady"
                   :title="!debugState.enabled
                           ? t('ui.config.debug_apply_locked_tip')
                           : ''"
@@ -3024,6 +3816,161 @@ reboot</pre>
         <pre v-if="updateState.log" class="update-log">{{ updateState.log }}</pre>
       </div>
     </section>
+
+    <!-- ENHANCED_2_DIAGNOSTICS_UI_V1 -->
+    <section v-show="tab==='diagnostics'" class="ed-tab">
+      <header class="ed-header">
+        <div>
+          <span class="ed-eyebrow">MULTIACE ENHANCED 2.0</span>
+          <h2>{{ t('ui.diagnostics.title') }}</h2>
+          <p class="muted small">{{ t('ui.diagnostics.subtitle') }}</p>
+        </div>
+        <div class="ed-actions">
+          <span v-if="diag.mock" class="ed-demo">DEMO</span>
+          <button type="button" :disabled="diag.busy"
+                  @click="loadDiagnostics">
+            {{ t('ui.common.reload') }}
+          </button>
+        </div>
+      </header>
+
+      <p v-if="diag.error" class="error">{{ diag.error }}</p>
+
+      <div class="ed-services">
+        <article v-for="service in diag.services"
+                 :key="service.id" class="ed-service">
+          <strong>{{ diagServiceName(service.id) }}</strong>
+          <span class="ed-status"
+                :class="'ed-status-' + service.state">
+            <i class="ed-dot"></i>
+            {{ diagStateName(service.state) }}
+          </span>
+        </article>
+      </div>
+
+
+      <!-- ENHANCED_2_CONNECTION_RECOVERY_UI_V1 -->
+      <section class="ed-ace-section">
+        <div class="ed-ace-heading">
+          <h3>{{ t('ui.diagnostics.aces_title') }}</h3>
+          <p class="muted small">{{ t('ui.diagnostics.aces_hint') }}</p>
+        </div>
+
+        <p v-if="!diag.acesAvailable" class="muted small">
+          {{ t('ui.diagnostics.aces_unavailable') }}
+        </p>
+        <p v-else-if="!diag.aces.length" class="muted small">
+          {{ t('ui.diagnostics.aces_empty') }}
+        </p>
+
+        <div v-else class="ed-ace-grid">
+          <article v-for="ace in diag.aces"
+                   :key="'diag-ace-'+ace.idx"
+                   class="ed-ace-card">
+            <div class="ed-ace-name">
+              <strong>ACE {{ Number(ace.idx) + 1 }}</strong>
+              <span v-if="ace.model">{{ ace.model }}</span>
+            </div>
+
+            <span class="ed-status"
+                  :class="'ed-status-' + ace.state">
+              <i class="ed-dot"></i>
+              {{ diagStateName(ace.state) }}
+            </span>
+
+            <span v-if="ace.protocol" class="ed-ace-protocol">
+              {{ ace.protocol }}
+            </span>
+
+            <p v-if="ace.connect_error && !diag.mock &&
+                     ace.state !== 'online'"
+               class="ed-ace-error">
+              {{ t('ui.diagnostics.aces_error') }}:
+              {{ ace.connect_error }}
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <div class="ed-log-card">
+        <div class="ed-log-heading">
+          <div>
+            <h3>{{ t('ui.diagnostics.logs_title') }}</h3>
+            <p class="muted small">
+              {{ t('ui.diagnostics.logs_hint') }}
+            </p>
+          </div>
+          <a v-if="diagCanDownload" class="ed-download"
+             :href="diagDownloadUrl" download>
+            {{ t('ui.diagnostics.download') }}
+          </a>
+        </div>
+
+        <div class="ed-toolbar">
+          <label>
+            {{ t('ui.diagnostics.source') }}
+            <select v-model="diag.source" @change="loadDiagLogs">
+              <option v-for="item in diag.sources"
+                      :key="item.id" :value="item.id">
+                {{ diagServiceName(item.id) }}
+                {{ item.available ? '' : ' —' }}
+              </option>
+            </select>
+          </label>
+
+          <label>
+            {{ t('ui.diagnostics.level') }}
+            <select v-model="diag.level" @change="loadDiagLogs">
+              <option v-for="level in diagLevels"
+                      :key="level" :value="level">
+                {{ t('ui.diagnostics.level_' + level) }}
+              </option>
+            </select>
+          </label>
+
+          <label class="ed-search">
+            {{ t('ui.diagnostics.search') }}
+            <input v-model="diag.query" type="search"
+                   maxlength="120"
+                   :placeholder="t('ui.diagnostics.search_hint')"
+                   @keyup.enter="loadDiagLogs">
+          </label>
+
+          <button type="button" :disabled="diag.logsBusy"
+                  @click="loadDiagLogs">
+            {{ t('ui.diagnostics.filter') }}
+          </button>
+        </div>
+
+        <p v-if="diag.logsError" class="error">
+          {{ diag.logsError }}
+        </p>
+
+        <p class="ed-count">
+          {{ diag.total }} {{ t('ui.diagnostics.matches') }}
+          <span v-if="diag.logsBusy">
+            · {{ t('ui.diagnostics.loading') }}
+          </span>
+        </p>
+
+        <div class="ed-log-lines" role="log" aria-live="off">
+          <div v-for="(line, i) in diag.lines"
+               :key="diag.source+'-'+i"
+               class="ed-log-line"
+               :class="'ed-level-'+line.level">
+            <span class="ed-log-level">{{ line.level }}</span>
+            <span class="ed-log-text">{{ line.text }}</span>
+          </div>
+          <p v-if="!diag.logsBusy &&
+                   !diag.lines.length &&
+                   !diag.logsError"
+             class="muted small">
+            {{ t('ui.diagnostics.no_logs') }}
+          </p>
+        </div>
+      </div>
+    </section>
+
     <section v-show="tab==='devices'" class="nt-config-tab nt-devices-tab">
       <div class="nt-devices">
         <h3>{{ t('ui.config.devices') }}</h3>
@@ -3401,6 +4348,29 @@ reboot</pre>
       <!-- picker-form: own column widths. The page's 200px label column eats
            most of a 500px dialog, which left the controls narrow and pushed
            to the right edge. -->
+
+      <!-- ENHANCED_2_SPOOL_MENU_V1 -->
+      <div v-if="uiTheme === 'new' && picker.head == null"
+           class="e2-picker-quick">
+        <div class="e2-picker-connection">
+          <span>{{ t('ui.dashboard.toolheads') }}</span>
+          <strong v-if="panelSlotHeadLoaded(picker.ace, picker.slot) !== null">
+            T{{ dispIdx(panelSlotHeadLoaded(picker.ace, picker.slot)) }}
+          </strong>
+          <strong v-else>—</strong>
+        </div>
+        <button v-if="panelSlotHeadLoaded(picker.ace, picker.slot) !== null
+                       && !needsReload(picker.ace, picker.slot)"
+                type="button"
+                class="e2-picker-unload"
+                :disabled="isPrinting || !!panelSlotOp(picker.ace, picker.slot)"
+                :title="isPrinting
+                  ? t('ui.dashboard.blocked_printing')
+                  : t('ui.dashboard.unload')"
+                @click="unloadHead(panelSlotHeadLoaded(picker.ace, picker.slot))">
+          {{ t('ui.dashboard.unload') }}
+        </button>
+      </div>
       <div class="config-form picker-form">
         <div class="config-row">
           <label>{{ t('ui.dialog.picker_material') }}</label>
@@ -3609,7 +4579,7 @@ reboot</pre>
         <button class="nt-cancel" @click="closePicker">{{ t('ui.common.cancel') }}</button>
         <button @click="savePicker(false)" class="primary nt-main">{{ t('ui.dialog.picker_save') }}</button>
         <button v-if="picker.head === null || picker.head === undefined" class="nt-second"
-                @click="savePicker(true)" :disabled="isToolheadOccupied(picker.ace, picker.slot) || ((picker.head === null || picker.head === undefined) && slotHeadHasNoAce(picker.slot))">{{ t('ui.dialog.picker_load_after') }}</button>
+                @click="savePicker(true)" :disabled="isPrinting || slotIsEmpty(picker.ace, picker.slot) || isToolheadOccupied(picker.ace, picker.slot) || ((picker.head === null || picker.head === undefined) && slotHeadHasNoAce(picker.slot))">{{ t('ui.dialog.picker_load_after') }}</button>
         <!-- Write the picked identity onto the physical tag as OpenSpool.
              Slot target only (a head has no ACE tag); needs ACE2-Open firmware and
              a spool at the gate. -->

@@ -20,7 +20,7 @@ createApp({
     const CALIBRATION_TAB = true;
     // Orca profile section in Config (profile download + tool map).
     const ORCA_SECTION = true;
-    const _validTabs = new Set(["dashboard", "control", "history", "queue", "favorites", "spools", "config", "devices"]);
+    const _validTabs = new Set(["dashboard", "control", "enhanced_macros", "history", "queue", "favorites", "spools", "config", "devices", "diagnostics"]);
     if (CALIBRATION_TAB) _validTabs.add("calibration");
     const _storedTab = safeStore.getItem("multiace.tab");
     const _isPluginTab = (s) => typeof s === "string" && s.startsWith("plugin:");
@@ -70,6 +70,7 @@ createApp({
       // Print Hub children, in their fixed order: Control, History, Queue,
       // Favorites. Each feature adds its own entry here.
       items.push({key: "control", group: "printhub", label: t("ui.tabs.control")});
+      items.push({key: "enhanced_macros", group: "printhub", label: t("ui.tabs.enhanced_macros")});
       items.push({key: "history", group: "printhub",
                   label: t("ui.tabs.history")});
       items.push({key: "queue", group: "printhub",
@@ -81,6 +82,8 @@ createApp({
       // (unit places, names, firmware flash) and Calibration (bowden path).
       items.push({key: "config", group: "config", label: t("ui.tabs.settings")});
       items.push({key: "devices", group: "config", label: t("ui.tabs.devices")});
+      items.push({key: "diagnostics", group: "config",
+                  label: t("ui.tabs.diagnostics")});
       if (CALIBRATION_TAB && state.mode !== "normal") {
         items.push({key: "calibration", group: "config",
                     label: t("ui.tabs.calibration")});
@@ -175,6 +178,27 @@ createApp({
       }
       return t(key, safe);
     }
+
+    // ENHANCED_2_STATUS_I18N_V1
+    // Backend durum kodlari aynen korunur.
+    function enhancedStateLabel(value, group) {
+      const raw = String(value ?? "").trim();
+      if (!raw) return "-";
+
+      const key = `ui.enhanced_status.${group}.${raw.toLowerCase()}`;
+      const translated = t(key);
+
+      if (translated !== key) return translated;
+
+      if (group === "channel") {
+        const oldKey = `ui.channel_state.${raw.toLowerCase()}`;
+        const oldValue = t(oldKey);
+        if (oldValue !== oldKey) return oldValue;
+      }
+
+      return raw;
+    }
+
     function dispIdx(n) {
       if (n == null) return "-";
       return Number(n) + indexBase.value;
@@ -253,7 +277,15 @@ createApp({
       warn: conn.value.state === "warn",
       err:  conn.value.state === "err",
     }));
-    const connText = computed(() => conn.value.text);
+    const connText = computed(() => {
+      const raw = String(conn.value.text || "");
+      if (/all connection attempts failed/i.test(raw)) {
+        const key = "ui.header.connection_attempts_failed";
+        const value = t(key);
+        return value !== key ? value : raw;
+      }
+      return raw;
+    });
     const screenAvailable = ref(false);
     const state = reactive({
       ace_status: null, ace_temp: null,
@@ -2022,6 +2054,78 @@ createApp({
     }
     const wiringPaths = ref([]);
     const wiringViewBox = ref("0 0 100 100");
+
+    // ENHANCED_2_WIRING_ANIMATION_V1
+    // Gerçek MultiACE çalışma durumuna göre bağlantı hareketi.
+    function enhancedWirePhase(p) {
+      const headOp = toolheadOps.value[p.toolhead];
+      if (headOp === "loading" || headOp === "unloading")
+        return headOp;
+
+      const ace = state.aces.find(a => a.idx === p.ace);
+      const slot = ace?.slots?.find(s => s.idx === p.slot);
+      if (slot?.state === "loading") return "loading";
+      if (slot?.state === "unloading") return "unloading";
+
+      return "linked";
+    }
+
+
+    // ENHANCED_2_PTFE_FILL_V2
+    // 0 = bos, 0.5 = on yuklu, 1 = yuklu
+    function enhancedWireFill(p) {
+      const th = (state.toolheads || []).find(
+        x => Number(x.idx) === Number(p.toolhead)
+      );
+
+      if (!th) return 0;
+
+      const s = String(th.channel_state || "").toLowerCase();
+
+      // Filament bekleniyorsa kaynak atamasi,
+      // tupu dolu gostermek icin yeterli degildir.
+      if (s === "wait_insert" || s === "unload_finish")
+        return 0;
+
+      // On yukleme: filament yolun yarisinda.
+      // ENHANCED_2_PTFE_FILL_V3
+      // preload_finish tek basina yarim dolu anlamina gelmez.
+      // Kafa sensorleri yuklemeyi dogruluyorsa hat tamamen doludur.
+      if (s === "preload_finish") {
+        const fullyLoaded =
+          th.filament_at_extruder === true &&
+          th.filament_detected === true &&
+          th.head_source_known === true &&
+          !th.load_failed &&
+          (!th.channel_error || th.channel_error === "ok");
+
+        return fullyLoaded ? 1 : 0.5;
+      }
+
+      // Henuz kafaya ulasmamis on yuklu filament.
+      if (s === "preload_feed")
+        return 0.5;
+
+      // Hareket eden filamentin animasyonu devam eder.
+      if (
+        s.startsWith("load_") ||
+        s.startsWith("unload_") ||
+        s.startsWith("preload_")
+      )
+        return 1;
+
+      if (s === "loaded")
+        return 1;
+
+      if (th.filament_at_extruder === true)
+        return 1;
+
+      if (th.filament_at_extruder === false)
+        return 0;
+
+      return th.head_source_known ? 1 : 0;
+    }
+
     function recomputeWiring() {
       const c = wiringContainerEl.value;
       if (!c) { wiringPaths.value = []; return; }
@@ -2029,6 +2133,352 @@ createApp({
       wiringViewBox.value = `0 0 ${cb.width} ${cb.height}`;
       const lines = [];
       const square = uiTheme.value === "new";
+
+      // ENHANCED_2_ACE_SANDWICH_V2
+      // Ustteki ve alttaki ACE'ler farkli PTFE koridorlari kullanir.
+      const sandwichAces = (state.aces || [])
+        .filter(a => a.connected !== false)
+        .sort((a, b) => Number(a.idx) - Number(b.idx));
+
+      if (square && state.mode === "multi" && sandwichAces.length >= 3) {
+        const heads = new Map();
+
+        for (const th of state.toolheads || []) {
+          if (th.module_exist === false || th.manual || th.feeder)
+            continue;
+
+          const el = thEls[th.idx];
+          if (!el) continue;
+
+          const r = el.getBoundingClientRect();
+
+          heads.set(Number(th.idx), {
+            x: r.left + r.width / 2 - cb.left,
+            top: r.top - cb.top,
+            bottom: r.bottom - cb.top
+          });
+        }
+
+        const cards = new Map();
+
+        for (const ace of sandwichAces) {
+          const slot = (ace.slots || [])[0];
+          const el = slot && slotEls[`${ace.idx}_${slot.idx}`];
+          const card = el && el.closest(".ace-card");
+
+          if (!card) continue;
+
+          const r = card.getBoundingClientRect();
+
+          cards.set(Number(ace.idx), {
+            top: r.top - cb.top,
+            bottom: r.bottom - cb.top
+          });
+        }
+
+        const upperAces = sandwichAces.slice(0, 2);
+        const lowerAces = sandwichAces.slice(2);
+
+        const upperBottom = Math.max(
+          ...upperAces.map(a => cards.get(Number(a.idx))?.bottom ?? 0)
+        );
+
+        const lowerTop = Math.min(
+          ...lowerAces.map(a => cards.get(Number(a.idx))?.top ?? cb.height)
+        );
+
+        const headTop = Math.min(
+          ...[...heads.values()].map(r => r.top)
+        );
+
+        const headBottom = Math.max(
+          ...[...heads.values()].map(r => r.bottom)
+        );
+
+        const routes = [];
+
+        sandwichAces.forEach((ace, order) => {
+          const upper = order < 2;
+
+          for (const sl of ace.slots || []) {
+            const headIdx = Number(sl.idx);
+            const head = heads.get(headIdx);
+            const source = slotEls[`${ace.idx}_${sl.idx}`];
+
+            if (!head || !source) continue;
+
+            const sr = source.getBoundingClientRect();
+            const card = cards.get(Number(ace.idx));
+
+            if (!card) continue;
+
+            routes.push({
+              ace: Number(ace.idx),
+              slot: Number(sl.idx),
+              toolhead: headIdx,
+              order,
+              upper,
+              x1: sr.left + sr.width / 2 - cb.left,
+              y1: upper ? card.bottom : card.top,
+              x2: head.x,
+              y2: upper ? head.top : head.bottom,
+              joinY: upper ? head.top - 17 : head.bottom + 17
+            });
+          }
+        });
+
+        const tubes = [];
+        const filaments = [];
+        const junctions = [];
+        const routeMap = new Map();
+
+        for (const upper of [true, false]) {
+          const sideRoutes = routes
+            .filter(p => p.upper === upper)
+            .sort((a, b) =>
+              a.toolhead - b.toolhead || a.order - b.order);
+
+          const bandStart = upper
+            ? upperBottom + 8
+            : headBottom + 28;
+
+          const bandEnd = upper
+            ? headTop - 28
+            : lowerTop - 8;
+
+          const space = Math.max(20, bandEnd - bandStart);
+
+          sideRoutes.forEach((p, i) => {
+            const laneY =
+              bandStart + space * (i + 1) / (sideRoutes.length + 1);
+
+            const sideOrder = upper ? p.order : p.order - 2;
+            const sideCount = upper ? 2 : lowerAces.length;
+            const offset = (sideOrder - (sideCount - 1) / 2) * 14;
+            const entryX = p.x2 + offset;
+            const approachY = p.joinY + (upper ? -7 : 7);
+
+            const d = `M${p.x1},${p.y1} V${laneY} ` +
+                      `H${entryX} V${approachY} ` +
+                      `L${p.x2},${p.joinY}`;
+
+            const branch = {
+              ...p, kind: "tube", trunk: false, d
+            };
+
+            tubes.push(branch);
+            routeMap.set(
+              `${p.ace}_${p.slot}_${p.toolhead}`, branch
+            );
+          });
+
+          for (const [idx, head] of heads) {
+            if (!sideRoutes.some(p => p.toolhead === idx))
+              continue;
+
+            const y = upper ? head.top - 17 : head.bottom + 17;
+            const targetY = upper ? head.top : head.bottom;
+
+            tubes.push({
+              kind: "tube",
+              ace: upper ? "upper" : "lower",
+              slot: idx,
+              toolhead: idx,
+              trunk: true,
+              d: `M${head.x},${y} V${targetY}`
+            });
+
+            junctions.push({
+              kind: "junction",
+              toolhead: `${upper ? "up" : "down"}-${idx}`,
+              x: head.x,
+              y
+            });
+          }
+        }
+
+        // Renkli hareket sadece gercek yuklu kaynakta.
+        for (const w of state.wiring || []) {
+          const branch = routeMap.get(
+            `${w.ace}_${w.slot}_${w.toolhead}`
+          );
+
+          if (!branch) continue;
+
+          filaments.push({
+            kind: "filament",
+            ace: w.ace,
+            slot: w.slot,
+            toolhead: w.toolhead,
+            color: w.color || "#888",
+            width: 2,
+            d: `${branch.d} V${branch.y2}`
+          });
+        }
+
+        wiringPaths.value = [
+          ...tubes,
+          ...filaments,
+          ...junctions
+        ];
+
+        return;
+      }
+
+
+
+      // ENHANCED_2_MULTIACE_PTFE_V1
+      // Multi mod: fiziksel PTFE hatları ile yüklü filamentleri ayır.
+      // Tek ACE ve Head modunda önceki hesaplama korunur.
+      const connectedAces = (state.aces || [])
+        .filter(a => a.connected !== false)
+        .sort((a, b) => Number(a.idx) - Number(b.idx));
+
+      if (square && state.mode === "multi" && connectedAces.length >= 1) {
+        const headRects = new Map();
+
+        for (const th of state.toolheads || []) {
+          if (th.module_exist === false || th.manual || th.feeder)
+            continue;
+
+          const el = thEls[th.idx];
+          if (!el) continue;
+
+          const r = el.getBoundingClientRect();
+          headRects.set(Number(th.idx), {
+            x: r.left + r.width / 2 - cb.left,
+            y: r.top - cb.top
+          });
+        }
+
+        const gridEl = c.querySelector(".ace-grid");
+        const headerEl = c.querySelector(".th-section-head");
+
+        const top = gridEl
+          ? gridEl.getBoundingClientRect().bottom - cb.top : 0;
+
+        const bottom = headerEl
+          ? headerEl.getBoundingClientRect().top - cb.top
+          : Math.min(...[...headRects.values()].map(r => r.y)) - 25;
+
+        const candidates = [];
+
+        connectedAces.forEach((ace, aceOrder) => {
+          for (const sl of ace.slots || []) {
+            const headIdx = Number(sl.idx);
+            const head = headRects.get(headIdx);
+            const source = slotEls[`${ace.idx}_${sl.idx}`];
+
+            if (!head || !source) continue;
+
+            const sr = source.getBoundingClientRect();
+            const card = source.closest(".ace-card");
+
+            candidates.push({
+              ace: Number(ace.idx),
+              slot: Number(sl.idx),
+              toolhead: headIdx,
+              aceOrder,
+              x1: sr.left + sr.width / 2 - cb.left,
+              y1: card
+                ? card.getBoundingClientRect().bottom - cb.top
+                : sr.bottom - cb.top,
+              x2: head.x,
+              y2: head.y
+            });
+          }
+        });
+
+        // Her fiziksel kaynak ayrı bir yatay PTFE kanalına sahip.
+        candidates.sort((a, b) =>
+          a.toolhead - b.toolhead || a.aceOrder - b.aceOrder);
+
+        const staticRoutes = [];
+        const activeRoutes = [];
+        const junctions = [];
+        const branchMap = new Map();
+
+        const available = Math.max(45, bottom - top - 16);
+        const count = candidates.length;
+
+        candidates.forEach((p, i) => {
+          // Single ACE: reverse the lane order to prevent crossings.
+          // Multi-ACE routing retains its existing ordering.
+          const laneRank = connectedAces.length === 1
+            ? count - i : i + 1;
+          const laneY = top + 7 + available * laneRank / (count + 1);
+          const offset =
+            (p.aceOrder - (connectedAces.length - 1) / 2) * 13;
+          const entryX = p.x2 + offset;
+          const joinY = p.y2 - 17;
+
+          // Her ACE girişi birleşme noktasına ayrı açıyla ulaşır.
+          const d = `M${p.x1},${p.y1} V${laneY} H${entryX} ` +
+                    `V${joinY - 7} L${p.x2},${joinY}`;
+
+          const branch = {
+            ...p, kind: "tube", d, width: 2,
+            joinY, trunk: false
+          };
+
+          staticRoutes.push(branch);
+          branchMap.set(
+            `${p.ace}_${p.slot}_${p.toolhead}`, branch
+          );
+        });
+
+        // Birleşimden baskı kafasına yalnızca tek ortak PTFE borusu.
+        for (const [headIdx, head] of headRects) {
+          if (!candidates.some(p => p.toolhead === headIdx))
+            continue;
+
+          const joinY = head.y - 17;
+
+          staticRoutes.push({
+            kind: "tube",
+            ace: "shared",
+            slot: headIdx,
+            toolhead: headIdx,
+            trunk: true,
+            d: `M${head.x},${joinY} V${head.y}`
+          });
+
+          junctions.push({
+            kind: "junction",
+            toolhead: headIdx,
+            x: head.x,
+            y: joinY
+          });
+        }
+
+        // Renkli filament sadece backend'in bildirdiği gerçek
+        // yüklü ACE/slot/head bağlantısı üzerinden geçer.
+        for (const w of state.wiring || []) {
+          const branch = branchMap.get(
+            `${w.ace}_${w.slot}_${w.toolhead}`
+          );
+
+          if (!branch) continue;
+
+          activeRoutes.push({
+            kind: "filament",
+            ace: w.ace,
+            slot: w.slot,
+            toolhead: w.toolhead,
+            color: w.color || "#888",
+            width: 2,
+            d: `${branch.d} V${branch.y2}`
+          });
+        }
+
+        wiringPaths.value = [
+          ...staticRoutes,
+          ...activeRoutes,
+          ...junctions
+        ];
+        return;
+      }
+
       for (const w of state.wiring) {
         const sEl = slotEls[`${w.ace}_${w.slot}`];
         const tEl = thEls[w.toolhead];
@@ -2036,7 +2486,10 @@ createApp({
         const sb = sEl.getBoundingClientRect();
         const tb = tEl.getBoundingClientRect();
         const x1 = sb.left + sb.width / 2 - cb.left;
-        const y1 = sb.bottom - cb.top;
+        const card = sEl.closest(".ace-card");
+        const y1 = square && card
+          ? card.getBoundingClientRect().bottom - cb.top
+          : sb.bottom - cb.top;
         const x2 = tb.left + tb.width / 2 - cb.left;
         const y2 = tb.top - cb.top;
         if (!square) {
@@ -2044,6 +2497,7 @@ createApp({
           lines.push({
             d: `M${x1},${y1} C${x1},${midY} ${x2},${midY} ${x2},${y2}`,
             color: w.color || "#888", width: 4,
+            ace: w.ace, slot: w.slot, toolhead: w.toolhead,
           });
           continue;
         }
@@ -2054,13 +2508,14 @@ createApp({
         const bandTop = (aceEl ? aceEl.getBoundingClientRect().bottom : y1) - cb.top;
         const bandBot = headEl.getBoundingClientRect().top - cb.top;
         lines.push({x1, y1, x2, y2, bandTop, bandBot,
-                    color: w.color || "#888", width: 2});
+                    color: w.color || "#888", width: 2,
+                    ace: w.ace, slot: w.slot, toolhead: w.toolhead});
       }
       if (square) {
         // Stagger the horizontal runs inside the band so lines that cross
         // the same stretch stay apart.
         const sq = lines.filter((l) => l.d === undefined)
-          .sort((a, b) => a.x2 - b.x2);
+          .sort((a, b) => b.x2 - a.x2);
         sq.forEach((l, i) => {
           const h = Math.max(0, l.bandBot - l.bandTop);
           const y = l.bandTop + h * (i + 1) / (sq.length + 1);
@@ -2127,9 +2582,61 @@ createApp({
     // Spool gauge fill in percent: the bound spool's remaining weight over a
     // 1000 g reference, never below 4 so a nearly empty spool still shows a
     // sliver. null = no weight known (the gauge then shows full, no label).
+    // Spoolman spool capacity, keyed by its actual spool ID.
+    const spoolCapacities = ref({});
+
+    async function refreshSpoolCapacities() {
+      if (!(state.spoolman_url || "").trim()) return;
+
+      try {
+        const r = await fetch(
+          `${API}/spoolman/manager/data`,
+          {cache: "no-store"}
+        );
+        if (!r.ok) return;
+
+        const result = await r.json();
+        const capacities = {};
+
+        for (const row of result.spools || []) {
+          const grams = Number(row.initial_g);
+          if (row.id != null && row.initial_g != null &&
+              Number.isFinite(grams) && grams > 0) {
+            capacities[String(row.id)] = grams;
+          }
+        }
+
+        spoolCapacities.value = capacities;
+      } catch (e) {
+        console.warn("Spoolman capacity:", e);
+      }
+    }
+
+    watch(() => [
+      state.spoolman_url,
+      Object.values(state.spools || {})
+        .map(sp => String(sp.spoolman_id || ""))
+        .sort().join(",")
+    ].join("|"), refreshSpoolCapacities, {immediate: true});
+
     function spoolPct(sp) {
-      if (!sp || sp.weight_g === undefined || sp.weight_g === null) return null;
-      return Math.max(4, Math.min(100, Math.round(Number(sp.weight_g) / 10)));
+      if (!sp || sp.weight_g == null) return null;
+
+      const remaining = Number(sp.weight_g);
+      if (!Number.isFinite(remaining)) return null;
+
+      // Preserve the previous gauge behaviour for local-only spools.
+      if (!sp.spoolman_id)
+        return Math.max(4, Math.min(100, Math.round(remaining / 10)));
+
+      const initial = Number(
+        spoolCapacities.value[String(sp.spoolman_id)] || 0
+      );
+
+      if (!Number.isFinite(initial) || initial <= 0) return null;
+
+      return Math.max(0, Math.min(100,
+        Math.round(remaining * 100 / initial)));
     }
     // New design: per-head settings (ACE, feeder/manual, BG) fold away
     // behind a gear button on the toolhead card. View state only.
@@ -4792,8 +5299,24 @@ createApp({
           const empty = !slot || slot.state === "empty";
           const mat = slot ? (slot.material || slot.type || "") : "";
           const color = !empty && slot.color ? slot.color : null;
+
+          // Enhanced: Show actual RFID identity, not a guessed colour name.
+          const rfid = !empty && Number(slot.rfid) === 2
+            ? slot.rfid_data : null;
+          const identity = rfid
+            ? [rfid.brand, rfid.material, rfid.subtype]
+                .map(x => String(x || "").trim())
+                .filter(Boolean).join(" ")
+            : "";
+          const sku = rfid ? String(rfid.sku || "").trim() : "";
+          const uid = rfid ? String(slot.uid || "").trim() : "";
+
           const desc = empty ? t("ui.common.empty")
-            : [mat, color ? colorName(color) : ""].filter(Boolean).join(" ") || "-";
+            : rfid
+              ? (identity || (uid ? "UID " + uid : "RFID"))
+                + (sku ? " · " + sku : "")
+              : [mat, color ? colorName(color) : ""]
+                  .filter(Boolean).join(" ") || "-";
           out.push({value: a + ":" + sl, color,
                     label: `MMU ${a + 1} / ${sl + 1}: ${desc}`});
         }
@@ -6669,6 +7192,7 @@ createApp({
       latest: "",
       statusText: "",
       canApply: false,
+      applyReady: false,
       managed: false,
       busy: null,
       log: "",
@@ -6690,7 +7214,11 @@ createApp({
       try {
         const r = await fetch(`${API}/update/status`);
         const j = await r.json();
-        if (r.ok) updateState.managed = !!j.managed;
+        if (r.ok) {
+          updateState.managed = !!j.managed;
+          updateState.applyReady = j.apply_ready === true;
+          if (!updateState.applyReady) updateState.canApply = false;
+        }
       } catch (e) {
       }
     }
@@ -6749,7 +7277,7 @@ createApp({
       }
       updateState.current = cur || updateState.current;
       updateState.latest = lat || updateState.latest;
-      updateState.canApply = canApply;
+      updateState.canApply = canApply && updateState.applyReady;
       updateState.statusText = statusText;
       updateState.log = r.stdout || "";
     }
@@ -6769,7 +7297,7 @@ createApp({
       }
     }
     async function updateApply() {
-      if (updateState.busy) return;
+      if (updateState.busy || !updateState.applyReady) return;
       confirm({
         title: t("ui.config.update_apply_title"),
         message: tHtml("ui.config.update_apply_msg", {
@@ -7157,22 +7685,28 @@ createApp({
         const r = await fetch(`${SCREEN}/snapshot`, {headers, cache: "no-store"});
         if (r.status === 304) {  }
         else if (r.ok) {
-          screenEtag.value = (r.headers.get("ETag") || "").replace(/"/g, "");
+          const nextEtag = (r.headers.get("ETag") || "").replace(/"/g, "");
           const blob = await r.blob();
           const img = await createImageBitmap(blob);
-          for (const c of targets) {
-            if (img.width !== c.width || img.height !== c.height) {
-              c.width = img.width;
-              c.height = img.height;
+          try {
+            for (const c of targets) {
+              if (img.width !== c.width || img.height !== c.height) {
+                c.width = img.width;
+                c.height = img.height;
+              }
+              c.getContext("2d").drawImage(img, 0, 0);
             }
-            c.getContext("2d").drawImage(img, 0, 0);
-          }
-          frameCount += 1;
-          const now = performance.now();
-          if (now - lastFpsTs >= 1000) {
-            screenFps.value = (frameCount * 1000) / (now - lastFpsTs);
-            frameCount = 0;
-            lastFpsTs = now;
+            // Cache the ETag only after a frame has been drawn.
+            screenEtag.value = nextEtag;
+            frameCount += 1;
+            const now = performance.now();
+            if (now - lastFpsTs >= 1000) {
+              screenFps.value = (frameCount * 1000) / (now - lastFpsTs);
+              frameCount = 0;
+              lastFpsTs = now;
+            }
+          } finally {
+            img.close?.();
           }
         }
       } catch (_) {  }
@@ -10056,6 +10590,337 @@ createApp({
       nozzle: {temp: null, target: null}, bed: {temp: null, target: null},
       progress: 0, message: "", state: "", filename: "",
     });
+
+    // Enhanced 2.0: PAXX Print Control Center / MultiACE 1.94 adapter
+    const enhancedPrintActive = computed(() =>
+      ["printing", "paused"].includes(String(printCtl.state || "").toLowerCase()));
+
+    const enhancedPrintStatus = computed(() => {
+      const num = v => v == null || v === "" || !Number.isFinite(Number(v))
+        ? null : Number(v);
+      const elapsed = num(printCtl.elapsed_s);
+      const remaining = num(printCtl.remaining_s);
+      return {
+        state: printCtl.state || "standby",
+        filename: printCtl.filename || "",
+        progress_percent: num(printCtl.progress) ?? 0,
+        print_duration: elapsed,
+        remaining_time: remaining,
+        estimated_finish: printCtl.finish_at ?? null,
+        total_duration: num(printCtl.total_duration_s) ??
+          (elapsed != null && remaining != null ? elapsed + remaining : null),
+        current_layer: num(printCtl.current_layer),
+        total_layer: num(printCtl.total_layer),
+        filament_used: num(printCtl.filament_used),
+        message: printCtl.message || ""
+      };
+    });
+
+    const enhancedPrintProgressStyle = computed(() => ({
+      width: Math.max(0, Math.min(100,
+        Number(printCtl.progress) || 0)) + "%"
+    }));
+
+    function enhancedPrintStateClass(value) {
+      const s = String(value || "").toLowerCase();
+      if (s === "printing" || s === "paused" || s === "complete") return s;
+      if (["error", "cancelled", "canceled"].includes(s)) return "error";
+      return "idle";
+    }
+
+    function enhancedPrintStateLabel(value) {
+      const s = String(value || "").toLowerCase();
+      return ({
+        printing: "YAZDIRILIYOR",
+        paused: "DURAKLATILDI",
+        complete: "TAMAMLANDI",
+        cancelled: "İPTAL EDİLDİ",
+        canceled: "İPTAL EDİLDİ",
+        error: "HATA",
+        standby: "HAZIR",
+        idle: "HAZIR"
+      })[s] || s.toUpperCase();
+    }
+
+    function enhancedFormatPrintTime(seconds) {
+      if (seconds == null || seconds === "") return "–";
+      const n = Number(seconds);
+      if (!Number.isFinite(n) || n < 0) return "–";
+      const s = Math.floor(n);
+      return [Math.floor(s / 3600), Math.floor(s % 3600 / 60), s % 60]
+        .map(v => String(v).padStart(2, "0")).join(":");
+    }
+
+    function enhancedFormatFinishTime(value) {
+      if (value == null || value === "") return "–";
+      const n = Number(value);
+      if (!Number.isFinite(n)) return String(value);
+      if (n <= 0) return "–";
+      return new Date(n * 1000).toLocaleTimeString([], {
+        hour: "2-digit", minute: "2-digit"
+      });
+    }
+
+    function enhancedFormatFilamentUsed(value) {
+      if (value == null || !Number.isFinite(Number(value))) return "–";
+      const mm = Number(value);
+      return mm >= 1000 ? (mm / 1000).toFixed(2) + " m"
+        : Math.round(mm) + " mm";
+    }
+
+    function enhancedFormatPrintFilename(value) {
+      let s = String(value || "").trim();
+      if (!s) return "İsimsiz baskı";
+      try { s = decodeURIComponent(s); } catch (_) {}
+      return s.replace(/\.gcode$/i, "").replace(/[_-]+/g, " ")
+        .replace(/\s+/g, " ").trim();
+    }
+
+    const enhancedActivePrintFilament = computed(() => {
+      const active = state.active_toolhead ?? state.active_tool;
+      if (active == null) return null;
+      const th = (state.toolheads || []).find(
+        x => Number(x.idx) === Number(active));
+      if (!th || th.head_source_known === false ||
+          th.ace == null || th.slot == null) return null;
+      const ace = (state.aces || []).find(
+        x => Number(x.idx) === Number(th.ace));
+      const slot = (ace?.slots || []).find(
+        x => Number(x.idx) === Number(th.slot));
+      if (!slot) return null;
+      const sp = slot.spoolman || {};
+      return {
+        ace: th.ace, slot: th.slot,
+        vendor: sp.vendor || slot.brand || slot.vendor || "",
+        material: sp.material || slot.material || "",
+        subtype: sp.subtype || slot.subtype || slot.sku || "",
+        color: sp.color || slot.color || "#777777",
+        spool_id: sp.spool_id ?? null,
+        remaining_weight: sp.remaining_weight ?? null
+      };
+    });
+
+    function enhancedActiveFilamentColorStyle() {
+      const c = String(enhancedActivePrintFilament.value?.color || "");
+      return {"--active-filament-color":
+        /^#[0-9a-fA-F]{6}$/.test(c) ? c : "#777777"};
+    }
+
+    function enhancedActiveFilamentTitle() {
+      const f = enhancedActivePrintFilament.value;
+      if (!f) return "Aktif filament bilgisi alınamadı";
+      return [f.vendor, f.material, f.subtype].filter(Boolean).join(" · ")
+        || "Filament yüklü";
+    }
+
+
+    // Enhanced 2.0: PAXX temperature card adapter
+    const enhancedTemperatureBusy = reactive({});
+    const enhancedTemperatureDraft = reactive({});
+
+    const enhancedTemperatures = computed(() => {
+      if (Array.isArray(printCtl.temperatures)
+          && printCtl.temperatures.length) {
+        return printCtl.temperatures;
+      }
+
+      // Older mock fixtures and backends: available telemetry only.
+      const result = [];
+
+      if (printCtl.bed) {
+        result.push({
+          object: "heater_bed",
+          label: "Bed",
+          kind: "bed",
+          temperature: printCtl.bed.temp,
+          target: printCtl.bed.target
+        });
+      }
+
+      if (printCtl.nozzle) {
+        result.push({
+          object: "extruder",
+          label: "E0 Nozzle",
+          kind: "nozzle",
+          temperature: printCtl.nozzle.temp,
+          target: printCtl.nozzle.target
+        });
+      }
+
+      if (printCtl.enclosure?.temp != null) {
+        result.push({
+          object: "temperature_sensor cavity",
+          label: "Cavity",
+          kind: "cavity",
+          temperature: printCtl.enclosure.temp,
+          target: null
+        });
+      }
+
+      return result;
+    });
+
+    function enhancedTemperatureDisplayLabel(item) {
+      const obj = String(item?.object || "");
+      if (obj === "heater_bed")
+        return t("ui.controls.temp_bed");
+      if (obj === "temperature_sensor cavity")
+        return t("ui.controls.temp_chamber");
+
+      const match = /^extruder(\d*)$/.exec(obj);
+      if (match)
+        return t("ui.controls.temp_nozzle", {n: match[1] || "0"});
+
+      return item?.label || obj;
+    }
+
+    function enhancedFormatTemperature(value) {
+      if (value == null || value === "") return "–";
+      const n = Number(value);
+      return Number.isFinite(n) ? n.toFixed(1) : "–";
+    }
+
+    function enhancedTemperatureControllable(item) {
+      return !!item
+        && item.kind !== "cavity"
+        && item.object
+        && item.target != null;
+    }
+
+    function enhancedTemperatureDraftValue(item) {
+      const key = String(item?.object || "");
+      if (Object.prototype.hasOwnProperty.call(
+          enhancedTemperatureDraft, key)) {
+        return enhancedTemperatureDraft[key];
+      }
+      return item.target == null ? 0 : item.target;
+    }
+
+    function enhancedSetTemperatureDraft(item, value) {
+      enhancedTemperatureDraft[String(item.object)] = value;
+    }
+
+    async function enhancedSetTemperature(item, rawTarget) {
+      if (!enhancedTemperatureControllable(item)) return;
+
+      const target = Number(rawTarget);
+      if (rawTarget === "" || !Number.isFinite(target)
+          || target < 0 || target > 350) {
+        window.alert(t("ui.controls.invalid_temperature"));
+        return;
+      }
+
+      const obj = String(item.object);
+      if (enhancedTemperatureBusy[obj]) return;
+      enhancedTemperatureBusy[obj] = true;
+
+      try {
+        const response = await fetch(`${API}/temperature`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({object: obj, target})
+        });
+
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok || result.ok === false) {
+          throw new Error(result.detail || `HTTP ${response.status}`);
+        }
+
+        delete enhancedTemperatureDraft[obj];
+        await loadPrintControl();
+      } catch (error) {
+        window.alert(t("ui.controls.temperature_failed", {
+          error: String(error.message || error)
+        }));
+      } finally {
+        enhancedTemperatureBusy[obj] = false;
+      }
+    }
+
+
+    // ENHANCED_2_THERMAL_MOTION_ROW_V1
+    const motionCtl = reactive({
+      state: "",
+      homed_axes: "",
+      position: null,
+      mock: false,
+    });
+
+    const motionBusy = ref(false);
+    const motionError = ref("");
+    const motionNotice = ref("");
+
+    const motionReady = computed(() =>
+      ["standby", "complete", "cancelled"].includes(
+        String(motionCtl.state || "").toLowerCase()
+      )
+    );
+
+    function motionHomed(axis) {
+      return String(motionCtl.homed_axes || "")
+        .toUpperCase().includes(axis);
+    }
+
+    function motionSteps(axis) {
+      return axis === "Z"
+        ? [-25, -1, -0.1, 0.1, 1, 25]
+        : [-100, -10, -1, 1, 10, 100];
+    }
+
+    async function loadMotion() {
+      if (motionBusy.value) return;
+
+      try {
+        const r = await fetch(`${API}/enhanced/motion`);
+        const j = await r.json().catch(() => ({}));
+
+        if (!r.ok)
+          throw new Error(j.detail || `HTTP ${r.status}`);
+
+        Object.assign(motionCtl, j);
+        motionError.value = "";
+      } catch (e) {
+        motionCtl.state = "";
+        motionCtl.homed_axes = "";
+        motionError.value = String(e.message || e);
+      }
+    }
+
+    async function sendMotion(action, axis = "", step = null) {
+      if (motionBusy.value || !motionReady.value) return;
+      if (action === "jog" && !motionHomed(axis)) return;
+
+      motionBusy.value = true;
+      motionError.value = "";
+      motionNotice.value = "";
+
+      try {
+        const body = {action};
+        if (axis) body.axis = axis;
+        if (step !== null) body.step = step;
+
+        const r = await fetch(`${API}/enhanced/motion`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(body),
+        });
+
+        const j = await r.json().catch(() => ({}));
+
+        if (!r.ok || j.ok === false)
+          throw new Error(j.detail || `HTTP ${r.status}`);
+
+        motionNotice.value = j.mock
+          ? t("ui.enhanced_motion.demo")
+          : t("ui.enhanced_motion.sent");
+      } catch (e) {
+        motionError.value = String(e.message || e);
+      } finally {
+        motionBusy.value = false;
+        await loadMotion();
+      }
+    }
+
     const printCtlLimits = reactive({
       ranges: {speed: {min: 25, max: 300}, flow: {min: 75, max: 125},
                fan: {min: 0, max: 100}},
@@ -10300,6 +11165,56 @@ createApp({
     const consoleLines = ref([]);
     const consoleFollow = ref(safeStore.getItem("multiace.console.follow") !== "0");
     const consoleEl = ref(null);
+
+    // Enhanced 2.0: interactive Klipper console
+    const consoleCommand = ref("");
+    const consoleCommandBusy = ref(false);
+    const consoleCommandError = ref("");
+    let consoleDemoId = 0;
+
+    async function sendConsoleCommand() {
+      const script = consoleCommand.value.trim();
+      if (!script || consoleCommandBusy.value) return;
+      consoleCommandBusy.value = true;
+      consoleCommandError.value = "";
+      try {
+        const response = await fetch(`${API}/console`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({script})
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok || result.ok === false) {
+          throw new Error(result.detail || `HTTP ${response.status}`);
+        }
+
+        if (result.mock) {
+          const ts = Date.now() / 1000;
+          consoleLines.value.push({
+            id: `demo-command-${++consoleDemoId}`,
+            ts, kind: "command", msg: script
+          });
+          consoleLines.value.push({
+            id: `demo-response-${++consoleDemoId}`,
+            ts, kind: "response",
+            msg: "// DEMO: Komut yazıcıya gönderilmedi."
+          });
+          if (consoleFollow.value) nextTick(() => {
+            if (consoleEl.value)
+              consoleEl.value.scrollTop = consoleEl.value.scrollHeight;
+          });
+        } else {
+          await loadConsole();
+        }
+
+        consoleCommand.value = "";
+      } catch (error) {
+        consoleCommandError.value = error.message || String(error);
+      } finally {
+        consoleCommandBusy.value = false;
+      }
+    }
+
     let lastConsoleId = 0;
     watch(consoleFollow,
           v => safeStore.setItem("multiace.console.follow", v ? "1" : "0"));
@@ -10335,8 +11250,10 @@ createApp({
     const CONTROL_POLL_MS = 2000;
     let controlTimer = null;
     let webcamRetryTick = 0;
+    let motionPollCounter = 0;
     function controlPoll() {
       loadPrintControl();
+      if (++motionPollCounter % 3 === 1) loadMotion();
       loadConsole();
       // No camera yet (Moonraker was slow, or it was added later): look again
       // every ~10 s while the tab is open instead of waiting for a click.
@@ -10433,6 +11350,351 @@ createApp({
     // Moonraker owns duration and result; multiACE owns the plan, the
     // assignment and the swaps. The table shows the join, not a copy.
     // =================================================================
+
+    // ENHANCED_2_MACROS_TAB_V1
+    // Tüm gruplar başlangıçta açık; tek, kaydırılabilir sayfa.
+    const macroCategories = [
+      {key:"multiace", label:"ui.enhanced_macros.multiace"},
+      {key:"print", label:"ui.enhanced_macros.print"},
+      {key:"calibration", label:"ui.enhanced_macros.calibration"},
+      {key:"filament", label:"ui.enhanced_macros.filament"},
+      {key:"other", label:"ui.enhanced_macros.other"},
+    ];
+
+    const macroOpen = reactive({
+      multiace:true, print:true, calibration:true,
+      filament:true, other:true,
+    });
+
+    const macroState = reactive({
+      loaded:false, loading:false, error:"",
+      notice:"", sending:"", query:"",
+      categorized:{
+        multiace:[], print:[], calibration:[],
+        filament:[], other:[],
+      },
+      counts:{all:0, visible:0, hidden:0},
+    });
+
+    function macroShown(key) {
+      const items = macroState.categorized[key] || [];
+      const query = macroState.query.trim().toLowerCase();
+      return query
+        ? items.filter(x =>
+            String(x.name || "").toLowerCase().includes(query))
+        : items;
+    }
+
+    function macroToggleAll(value) {
+      for (const group of macroCategories) {
+        macroOpen[group.key] = value;
+      }
+    }
+
+    async function loadEnhancedMacros() {
+      if (macroState.loading) return;
+      macroState.loading = true;
+      macroState.error = "";
+
+      try {
+        const r = await fetch(`${API}/enhanced/macros`);
+        const j = await r.json().catch(() => ({}));
+
+        if (!r.ok || j.error) {
+          throw new Error(j.error || j.detail || `HTTP ${r.status}`);
+        }
+
+        for (const group of macroCategories) {
+          const items = j.categorized?.[group.key];
+          macroState.categorized[group.key] =
+            Array.isArray(items) ? items : [];
+        }
+
+
+        // ENHANCED_2_BUILTIN_TOOLS_T0_T3_V1
+        // T0-T3 are native Klipper tool commands, not gcode_macro objects.
+        const listedNames = new Set(
+          macroCategories.flatMap(group =>
+            macroState.categorized[group.key] || []
+          ).map(item => String(item.name || "").toUpperCase())
+        );
+
+        const builtinTools = [0, 1, 2, 3]
+          .map(n => ({
+            name: `T${n}`,
+            object: null,
+            group: "other",
+            builtin: true,
+          }))
+          .filter(item => !listedNames.has(item.name));
+
+        macroState.categorized.other = [
+          ...macroState.categorized.other,
+          ...builtinTools,
+        ].sort((a, b) => {
+          const an = /^T(\d+)$/i.exec(String(a.name || ""));
+          const bn = /^T(\d+)$/i.exec(String(b.name || ""));
+
+          if (an && bn)
+            return Number(an[1]) - Number(bn[1]);
+
+          if (an) return -1;
+          if (bn) return 1;
+
+          return String(a.name || "").localeCompare(
+            String(b.name || ""),
+            undefined,
+            {sensitivity: "base"}
+          );
+        });
+
+        macroState.counts = j.counts || {
+          all:0, visible:0, hidden:0
+        };
+
+        // Count native tool commands in the displayed UI total.
+        macroState.counts.visible =
+          Number(macroState.counts.visible || 0) + builtinTools.length;
+        macroState.counts.all =
+          Number(macroState.counts.all || 0) + builtinTools.length;
+
+        macroState.loaded = true;
+      } catch (e) {
+        macroState.error = String(e.message || e);
+      } finally {
+        macroState.loading = false;
+      }
+    }
+
+
+    // ENHANCED_2_MACRO_PARAMS_V3
+    const macroParameterDefs = {
+      ACE_LEAN_FLUSH: [
+        {key:"LENGTH", numeric:true},
+        {key:"TEMP", numeric:true},
+      ],
+      SET_ACE_MODE: [
+        {key:"MODE", required:true,
+         options:["normal","single","multi","head"]},
+        {key:"HEAD", numeric:true, integer:true},
+      ],
+      INNER_RESUME: [
+        {key:"REPLENISH", numeric:true, integer:true},
+        {key:"REPLENISH_EXTRUDER", numeric:true, integer:true},
+        {key:"VELOCITY", numeric:true},
+      ],
+    };
+
+    const macroExpanded = ref("");
+    const macroParamValues = reactive({});
+
+    function macroFields(item) {
+      return macroParameterDefs[
+        String(item?.name || "").toUpperCase()
+      ] || [];
+    }
+
+    function macroToggle(item) {
+      const name = String(item?.name || "").trim();
+
+      if (!macroFields(item).length) {
+        runEnhancedMacro(item);
+        return;
+      }
+
+      if (!macroParamValues[name])
+        macroParamValues[name] = {};
+
+      macroExpanded.value =
+        macroExpanded.value === name ? "" : name;
+
+      macroState.error = "";
+    }
+
+    function runEnhancedMacro(item, useParams = false) {
+      const name = String(item?.name || "").trim();
+      if (!name) return;
+
+      // G-code makro adı dışında herhangi bir komut kabul etme.
+      if (!/^[A-Za-z0-9_]+$/.test(name)) {
+        macroState.error = t("ui.enhanced_macros.invalid");
+        return;
+      }
+
+
+      let script = name;
+
+      if (useParams) {
+        const values = macroParamValues[name] || {};
+
+        for (const field of macroFields(item)) {
+          const value = String(values[field.key] ?? "").trim();
+
+          if (!value) {
+            if (field.required) {
+              macroState.error =
+                t("ui.enhanced_macro_params.required") +
+                ": " + field.key;
+              return;
+            }
+            continue;
+          }
+
+          if (field.options && !field.options.includes(value)) {
+            macroState.error =
+              t("ui.enhanced_macro_params.invalid") +
+              ": " + field.key;
+            return;
+          }
+
+          if (field.numeric) {
+            const valid =
+              /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(value);
+
+            if (!valid || !Number.isFinite(Number(value)) ||
+                (field.integer && !Number.isInteger(Number(value)))) {
+              macroState.error =
+                t("ui.enhanced_macro_params.invalid") +
+                ": " + field.key;
+              return;
+            }
+          }
+
+          script += ` ${field.key}=${value}`;
+        }
+
+        if (name.toUpperCase() === "INNER_RESUME" &&
+            Number(values.REPLENISH || 0) !== 0 &&
+            String(values.REPLENISH_EXTRUDER ?? "").trim() === "") {
+          macroState.error =
+            t("ui.enhanced_macro_params.required") +
+            ": REPLENISH_EXTRUDER";
+          return;
+        }
+      }
+
+      // WSL mock modunda hiçbir fiziksel yazıcı komutu gönderilmez.
+      if (state.mock === true) {
+        macroState.notice = t("ui.enhanced_macros.demo", {name:script});
+        return;
+      }
+
+      confirm({
+        title: t("ui.enhanced_macros.run_title"),
+        message:
+          `<p><code>${escapeHtml(script)}</code></p>` +
+          `<p>${escapeHtml(t("ui.enhanced_macros.run_question"))}</p>`,
+        okLabel: t("ui.enhanced_macros.run"),
+        onOk: async () => {
+          if (macroState.sending) return;
+          macroState.sending = name;
+          macroState.notice = "";
+          macroState.error = "";
+
+          try {
+            const r = await fetch(`${API}/plugin-api/gcode`, {
+              method:"POST",
+              headers:{"Content-Type":"application/json"},
+              body:JSON.stringify({script}),
+            });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok || j.ok === false) {
+              throw new Error(j.detail || j.error || `HTTP ${r.status}`);
+            }
+            macroState.notice =
+              t("ui.enhanced_macros.sent", {name:script});
+          } catch (e) {
+            macroState.error = String(e.message || e);
+          } finally {
+            macroState.sending = "";
+          }
+        },
+      });
+    }
+
+    watch(tab, value => {
+      if (value === "enhanced_macros") loadEnhancedMacros();
+    });
+    if (tab.value === "enhanced_macros") loadEnhancedMacros();
+
+
+    // ENHANCED_2_DIAGNOSTICS_UI_V1
+    const diag = reactive({
+      busy:false, logsBusy:false, error:"", logsError:"",
+      mock:false, services:[], sources:[],
+      aces:[], acesAvailable:false,
+      source:"web", level:"all", query:"", total:0, lines:[]
+    });
+
+    const diagLevels = ["all", "info", "warning", "error"];
+
+    const diagDownloadUrl = computed(() =>
+      `${API}/enhanced/diagnostics/download?source=${encodeURIComponent(diag.source)}`);
+
+    const diagCanDownload = computed(() =>
+      diag.sources.some(s => s.id === diag.source && s.available));
+
+    const diagServiceName = id => t(`ui.diagnostics.service_${id}`);
+    const diagStateName = state =>
+      t(`ui.diagnostics.status_${state || 'unknown'}`);
+
+    let diagRequest = 0;
+
+    async function loadDiagLogs() {
+      const request = ++diagRequest;
+      diag.logsBusy = true;
+      diag.logsError = "";
+      try {
+        const args = new URLSearchParams({
+          source:diag.source, level:diag.level,
+          query:diag.query, limit:"300"
+        });
+        const res = await fetch(`${API}/enhanced/diagnostics/logs?${args}`);
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok)
+          throw new Error(body.detail || `HTTP ${res.status}`);
+        if (request !== diagRequest) return;
+        diag.lines = Array.isArray(body.lines) ? body.lines : [];
+        diag.total = Number(body.total || 0);
+      } catch (e) {
+        if (request !== diagRequest) return;
+        diag.lines = [];
+        diag.total = 0;
+        diag.logsError = String(e.message || e);
+      } finally {
+        if (request === diagRequest) diag.logsBusy = false;
+      }
+    }
+
+    async function loadDiagnostics() {
+      if (diag.busy) return;
+      diag.busy = true;
+      diag.error = "";
+      try {
+        const res = await fetch(`${API}/enhanced/diagnostics`);
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok)
+          throw new Error(body.detail || `HTTP ${res.status}`);
+        diag.mock = body.mock === true;
+        diag.services = Array.isArray(body.services) ? body.services : [];
+        diag.aces = Array.isArray(body.aces) ? body.aces : [];
+        diag.acesAvailable = body.aces_available === true;
+        diag.sources = Array.isArray(body.sources) ? body.sources : [];
+        if (!diag.sources.some(s => s.id === diag.source))
+          diag.source = diag.sources[0]?.id || "web";
+        await loadDiagLogs();
+      } catch (e) {
+        diag.error = String(e.message || e);
+      } finally {
+        diag.busy = false;
+      }
+    }
+
+    watch(tab, value => {
+      if (value === "diagnostics") loadDiagnostics();
+    });
+    if (tab.value === "diagnostics") loadDiagnostics();
+
     const history = reactive({
       loaded: false, busy: false, error: "", jobs: [], detail: null,
       reprinting: "", stats: [], minSamples: 5, info: null,
@@ -10924,6 +12186,10 @@ createApp({
       window.removeEventListener("beforeunload", _onBeforeUnload);
     });
     return {
+      macroParamValues, macroExpanded,
+      macroFields, macroToggle,
+      macroCategories, macroOpen, macroState, macroShown,
+      macroToggleAll, loadEnhancedMacros, runEnhancedMacro,
       history, loadHistory, openHistoryDetail, historyRowKey, historyColors,
       fmtDuration, reprintJob, historyColumnInfo, swapKindLabel,
       gpreview, gpreviewCanvasEl, openGcodePreview, closeGcodePreview,
@@ -10935,6 +12201,7 @@ createApp({
       subText,
       sourceLabel,
       tab, version, printerName, printerFw, connClass, connText, screenAvailable,
+      enhancedStateLabel,
       state, loadError, run, macroLog,
       calibrationUi, connectedCalibrationAces, calibrationSelectedAce,
       calibrationSelectedSlot,
@@ -10971,7 +12238,7 @@ createApp({
       calibrationVerifyConfigured, calibrationAction, calibrationApply,
       calibrationVerifyValues,
       panelMode, panelAce, panelAceIdx, panelSlotHead, panelPages, panelPage, panelPageId, panelFeederHeads, setPanelPage,
-      panelSlotHeadLoaded, panelSlotActive, panelSlotLabel, panelSlotOp,
+      enhancedWireFill, panelSlotHeadLoaded, panelSlotActive, panelSlotLabel, panelSlotOp,
       panelMini, fullUiHref, uiTheme, uiThemeChoice, uiLight, setUiTheme, spoolPct, gaugeColor, thSettingsOpen, slotGaugePct, slotGaugeLabel, headGaugePct, headGaugeText,
       slotTitle, switchAce, loadSlot, slotIsEmpty, aceFlashEngine, aceHasDryer, aceHasDecoder, loadFeederHead, slotLoadedInHead, loadAll, unloadHead, unloadAll, ejectSlot, ejectAll, ejectSpools, ejectLocked, setEjectLock, PF_OPTION_KEYS, pfOptionShown, pfOptionToggle, pfSensToggle, cancelUnloadAll, anyUnloading, setHeadManual, setHeadFeeder, setHeadAce, headToggle, headSelect, aceOptionsForHead, headAceOf, aceProtoTitle, unitDriverLabel, assignUnit, forgetUnit, renameUnit, locateUnit, devNameValue, devNameInput, devNameCommit, deviceStatus, deviceDriver, driverOnlyActive, driverToggle, driverNote, driversRestartNeeded, perAceCount, aceCfwTitle, visibleAces, unwiredAces, gridAces, openHeadPicker, isToolheadOccupied, slotHeadHasNoAce, needsReload, toolheadOps, bgEnabledFor, multiBgPossible, setBgHead, bgMode, setBgMode, setBgInitial, setPickupCleaning, setConfirmCommands, setRememberFilament, setPaSync, setAutoDry, autoDryValue, autoDryInput, autoDryCommit, autoDryPairInvalid, autoDryFieldError, autoDryEnable, autoDrySetMaster, autoDryMasters, spoolmanUrl, spoolmanBusy, spoolmanStatusText, saveSpoolmanUrl, setSpoolmanAuto, spoolmanSync,
       spoolmanConnected, spoolmanUrlSet, setSpoolMode, smQuery, smRows, smError, smBusy, smOpen, smSearchDebounced, smAdopt,
@@ -11035,9 +12302,24 @@ createApp({
       pfScope, pfScopeAvailable, pfScopeActive, setPfScope, setKeepLocked,
       updateState, updateCheck, updateApply,
       debugState, debugEnable, debugDisable,
+      diag, diagLevels, diagDownloadUrl, diagCanDownload,
+      diagServiceName, diagStateName, loadDiagLogs, loadDiagnostics,
       navItems, topItems, subItems, topActive, openNav,
       cams, camList, camSecond, setCamSecond, camVisible, controlShown,
       MMU_CAM, mmuTileEl, setMmuEl, mmuTileTaken,
+      enhancedPrintStatus, enhancedPrintActive, enhancedPrintProgressStyle,
+      enhancedPrintStateClass, enhancedPrintStateLabel,
+      enhancedFormatPrintTime, enhancedFormatFinishTime,
+      enhancedFormatFilamentUsed, enhancedFormatPrintFilename,
+      enhancedActivePrintFilament, enhancedActiveFilamentColorStyle,
+      enhancedActiveFilamentTitle,
+      enhancedTemperatures, enhancedTemperatureBusy,
+      enhancedTemperatureDisplayLabel, enhancedFormatTemperature,
+      enhancedTemperatureControllable, enhancedTemperatureDraftValue,
+      enhancedSetTemperatureDraft, enhancedSetTemperature,
+      motionCtl, motionBusy, motionError, motionNotice,
+      motionReady, motionHomed, motionSteps,
+      loadMotion, sendMotion,
       printCtl, printCtlLimits, printCtlDraft, printCtlBusy, printCtlError, printCtlCan,
       printCtlNotice, printCtlQueued, printCtlRestart, printCtlRestartBlocked,
       printCtlTempDraft, printCtlTempShown,
@@ -11046,6 +12328,7 @@ createApp({
       printCtlPctDraft, printCtlPctShown, printCtlPctSend,
       sendPrintControl,
       consoleLines, consoleFollow, consoleEl, loadConsole, consoleTime,
+      consoleCommand, consoleCommandBusy, consoleCommandError, sendConsoleCommand,
       plugins, refreshPlugins, pluginIframeSrc,
       notifications, notifWarnOnly, notifTime, dismissNotification, dismissAllNotifications, browserNotify, browserNotifyMsg, browserNotifySupported, setBrowserNotify, notifyPush, saveNotifyPush, setNotifyPushOn, testNotifyPush,
       confirmDialog, okConfirm, altConfirm, cancelConfirm, confirmInputError,
@@ -11054,6 +12337,7 @@ createApp({
       screenFps, screenEtag,
       screenDown, screenMove, screenUp,
       wiringContainerEl, setSlotEl, setThEl, wiringPaths, wiringViewBox,
+      enhancedWirePhase,
       t, dispIdx, language, languages, setLanguage,
       picker, openPicker, closePicker, savePicker, clearPickerOverride, pickerMaterials,
       pickerDb, pickerVendors, currentSubtypes,
