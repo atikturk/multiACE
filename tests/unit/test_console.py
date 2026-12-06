@@ -139,9 +139,20 @@ class TestEndpoint:
             c.get("/api/console-logs")
         assert [l["msg"] for l in j["lines"]] == ["G28"] and len(calls) == 1
 
-    def test_there_is_no_write_endpoint(self, main):
+    def test_write_endpoint_forwards_one_validated_command(self, main, monkeypatch):
+        # Enhanced adds a console write path. It must forward exactly one
+        # single-line command and reject anything else.
+        sent = []
+        async def fake(path, payload, timeout=None):
+            sent.append((path, payload))
+            return {}
+        monkeypatch.setattr(main, "_mr_post", fake)
         with self._client(main) as c:
-            assert c.post("/api/console", json={"script": "G28"}).status_code in (404, 405)
+            ok = c.post("/api/console", json={"script": "G28"})
+            bad = c.post("/api/console", json={"script": "G28\nM112"})
+        assert ok.status_code == 200 and ok.json()["ok"] is True
+        assert sent == [("/printer/gcode/script", {"script": "G28"})]
+        assert bad.status_code == 400
 
 
 class TestMockMode:
