@@ -1466,6 +1466,43 @@ async def enhanced_diagnostics(request: Request) -> dict:
     }
 
 
+@app.get("/api/enhanced/temperatures/history")
+async def enhanced_temperature_history(limit: int = 600):
+    """Temperature history for the control card's graph.
+
+    Moonraker keeps the series in memory (temperature_store), so the graph
+    has data from before the page was opened. Long series are thinned; the
+    frontend scales the x axis by the returned step."""
+    try:
+        data = await _mr_get("/server/temperature_store")
+    except Exception as exc:  # Moonraker down: the graph simply stays empty
+        raise HTTPException(502, f"moonraker: {exc}")
+    store = data.get("result") or {}
+    if not isinstance(store, dict):
+        raise HTTPException(502, "no temperature_store")
+    limit = max(60, min(2000, int(limit)))
+    wanted = ["heater_bed", CAVITY_SENSOR] + list(_EXTRUDERS) \
+        + list(_STEPPER_TEMP_OBJECTS)
+    series = {}
+    for name in wanted:
+        rec = store.get(name)
+        if not isinstance(rec, dict):
+            continue
+        temps = [v for v in (rec.get("temperatures") or [])
+                 if isinstance(v, (int, float))]
+        if not temps:
+            continue
+        targets = [v for v in (rec.get("targets") or [])
+                   if isinstance(v, (int, float))]
+        step = max(1, len(temps) // limit)
+        series[name] = {
+            "temperatures": [round(v, 1) for v in temps[::step]],
+            "targets": [round(v, 1) for v in targets[::step]],
+            "step": step,
+        }
+    return {"ok": True, "interval_s": 1.0, "series": series}
+
+
 @app.get("/api/enhanced/diagnostics/logs")
 async def enhanced_diagnostic_logs(
     request: Request,
@@ -3332,6 +3369,27 @@ def _moonraker_error(resp: "httpx.Response") -> str:
 _LAST_PRINT_STATUS: dict = {}
 _LAST_PRINT_STATUS_TS: float = 0.0
 
+# TMC driver objects ("tmc2240 stepper_x", ...) read by the Stepper X/Y tiles.
+# Discovered once: the names differ per board (tmc2209/tmc2240/tmc5160).
+_STEPPER_TEMP_OBJECTS: list[str] = []
+
+async def _stepper_temp_objects() -> list[str]:
+    if _STEPPER_TEMP_OBJECTS:
+        return _STEPPER_TEMP_OBJECTS
+    try:
+        data = await _mr_get("/printer/objects/list")
+    except Exception:
+        return []
+    objects = (data.get("result") or {}).get("objects") or []
+    found = [o for o in objects
+             if isinstance(o, str) and o.startswith("tmc") and "stepper_" in o]
+    _STEPPER_TEMP_OBJECTS.extend(found)
+    return _STEPPER_TEMP_OBJECTS
+
+def _stepper_axis(obj: str) -> str:
+    """"tmc2240 stepper_x" -> "X"."""
+    return obj.rsplit("_", 1)[-1].upper()
+
 async def _print_status() -> dict:
     """Raw Moonraker status for the Control tab. A query of its own, so the
     shared state poll does not grow for a tab most people have closed.
@@ -3351,8 +3409,18 @@ async def _print_status() -> dict:
     objs = ["toolhead", "print_stats", "display_status", "virtual_sdcard",
             "gcode_move", "fan", "heater_bed", CHAMBER_LED, PURIFIER,
             CAVITY_SENSOR, DEFECT_DETECTION] + _EXTRUDERS
-    data = await _mr_get("/printer/objects/query?"
-                         + "&".join(o.replace(" ", "%20") for o in objs))
+    steppers = await _stepper_temp_objects()
+    try:
+        data = await _mr_get("/printer/objects/query?"
+                             + "&".join(o.replace(" ", "%20")
+                                        for o in objs + steppers))
+    except Exception:
+        if not steppers:
+            raise
+        # A Klipper restart can drop an object: forget it and retry once.
+        _STEPPER_TEMP_OBJECTS.clear()
+        data = await _mr_get("/printer/objects/query?"
+                             + "&".join(o.replace(" ", "%20") for o in objs))
     status = data.get("result", {}).get("status", {}) or {}
     _LAST_PRINT_STATUS = status
     _LAST_PRINT_STATUS_TS = time.time()
@@ -3557,25 +3625,30 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
 
     temp_items = []
 
-    def add_temperature(obj, label, kind):
+    def add_temperature(obj, label, kind, **extra):
         reading = status.get(obj)
         if not isinstance(reading, dict):
             return
         if reading.get("temperature") is None and reading.get("target") is None:
             return
-        temp_items.append({
+        item = {
             "object": obj,
             "label": label,
             "kind": kind,
             "temperature": reading.get("temperature"),
             "target": reading.get("target"),
             "power": reading.get("power"),
-        })
+        }
+        item.update(extra)
+        temp_items.append(item)
 
     add_temperature("heater_bed", "Bed", "bed")
     for idx, extruder_name in enumerate(_EXTRUDERS):
         add_temperature(extruder_name, f"E{idx} Nozzle", "nozzle")
     add_temperature(CAVITY_SENSOR, "Cavity", "cavity")
+    for obj in _STEPPER_TEMP_OBJECTS:
+        axis = _stepper_axis(obj)
+        add_temperature(obj, f"Stepper {axis}", "stepper", axis=axis)
 
     return {
         "speed_factor":   _pct(gm.get("speed_factor")),

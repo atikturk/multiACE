@@ -2440,13 +2440,35 @@
                 v-else
                 class="temperature-readonly">
 
-                <small>{{ t('ui.controls.ambient_sensor') }}</small>
+                <small>{{
+                  temp.kind === 'stepper'
+                    ? t('ui.controls.driver_sensor')
+                    : t('ui.controls.ambient_sensor')
+                }}</small>
                 <strong>
                   {{ enhancedFormatTemperature(temp.temperature) }} °C
                 </strong>
               </div>
 
             </article>
+          </div>
+
+          <!-- ENHANCED_2_TEMP_CHART_V1 -->
+          <div class="temperature-chart">
+            <div class="temperature-chart-head">
+              <strong>{{ t('ui.controls.chart_title') }}</strong>
+              <span class="temperature-chart-legend">
+                <span v-for="s in tempChartLegend" :key="'tcl-'+s.name"
+                      class="temperature-chart-key">
+                  <i :style="{background: s.color}"></i>{{ s.label }}
+                </span>
+              </span>
+            </div>
+            <canvas ref="tempChartEl" class="temperature-chart-canvas"
+                    v-show="tempChartHasData"></canvas>
+            <p v-if="tempChart.error" class="error small">{{ tempChart.error }}</p>
+            <p v-else-if="!tempChartHasData" class="muted small">
+              {{ t('ui.controls.chart_empty') }}</p>
           </div>
         </section>
 

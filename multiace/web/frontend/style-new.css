@@ -3382,3 +3382,60 @@ html[data-theme="new"] .nt-picker > h3 .eject-lock-btn {
   border-radius: 0; height: 34px; padding: 0 12px; font-size: 12.5px; font-weight: 600;
 }
 html[data-theme="new"] .nt-picker > h3 .eject-lock-btn + .rfid-btn { margin-left: 0; }
+
+/* ENHANCED_2_TEMP_CHART_V1 */
+.temperature-kind-stepper {
+    border-style: dashed;
+    opacity: .92;
+}
+
+.temperature-chart {
+    margin-top: 14px;
+    padding: 12px 14px 8px;
+    border: 1px solid rgba(128, 128, 128, .28);
+    border-radius: 8px;
+    background: rgba(128, 128, 128, .04);
+}
+
+.temperature-chart-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.temperature-chart-head > strong {
+    font-size: .72rem;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    opacity: .8;
+}
+
+.temperature-chart-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: .62rem;
+    opacity: .85;
+}
+
+.temperature-chart-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.temperature-chart-key i {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    display: inline-block;
+}
+
+.temperature-chart-canvas {
+    display: block;
+    width: 100%;
+    height: 160px;
+}

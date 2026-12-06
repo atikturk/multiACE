@@ -10804,7 +10804,143 @@ createApp({
       if (match)
         return t("ui.controls.temp_nozzle", {n: match[1] || "0"});
 
+      if (item?.kind === "stepper")
+        return `${t("ui.controls.temp_stepper")} ${item.axis || ""}`.trim();
+
       return item?.label || obj;
+    }
+    // ENHANCED_2_TEMP_CHART_V1
+    const tempChart = reactive({
+      busy: false, error: "", at: 0, interval: 1, series: {},
+    });
+    const tempChartEl = ref(null);
+
+    async function loadTempChart() {
+      if (tempChart.busy) return;
+      tempChart.busy = true;
+      try {
+        const res = await fetch(`${API}/enhanced/temperatures/history?limit=600`);
+        const body = await res.json();
+        if (!res.ok || body.ok === false)
+          throw new Error(body.error || `HTTP ${res.status}`);
+        tempChart.series = body.series || {};
+        tempChart.interval = Number(body.interval_s) || 1;
+        tempChart.at = Date.now();
+        tempChart.error = "";
+      } catch (e) {
+        tempChart.error = String(e?.message || e);
+      } finally {
+        tempChart.busy = false;
+        // The canvas only has a width once its tab is laid out.
+        nextTick(drawTempChart);
+      }
+    }
+
+    function tempChartPicked() {
+      const out = [];
+      const src = tempChart.series || {};
+      const push = (name, label, color) => {
+        const rec = src[name];
+        const temps = rec?.temperatures;
+        if (!Array.isArray(temps) || temps.length < 2) return;
+        out.push({ name, label, color, temps,
+                   step: Math.max(1, Number(rec.step) || 1) });
+      };
+      push("heater_bed", enhancedTemperatureDisplayLabel({object: "heater_bed"}),
+           "#e0a030");
+      const active = Number(printCtl.active_toolhead);
+      const idx = Number.isFinite(active) && active > 0 ? active : 0;
+      const nozzle = idx ? `extruder${idx}` : "extruder";
+      push(nozzle, enhancedTemperatureDisplayLabel({object: nozzle}), "#2f9fe0");
+      push("temperature_sensor cavity",
+           enhancedTemperatureDisplayLabel({object: "temperature_sensor cavity"}),
+           "#7fbf3f");
+      return out;
+    }
+
+    const tempChartLegend = computed(() =>
+      tempChartPicked().map(s => ({name: s.name, label: s.label, color: s.color})));
+    const tempChartHasData = computed(() => tempChartLegend.value.length > 0);
+
+    function drawTempChart() {
+      const cv = tempChartEl.value;
+      if (!cv) return;
+      const picked = tempChartPicked();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const box = cv.getBoundingClientRect();
+      const w = Math.max(240, Math.round(box.width || 320));
+      const h = 160;
+      if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+        cv.width = Math.round(w * dpr);
+        cv.height = Math.round(h * dpr);
+        cv.style.height = `${h}px`;
+      }
+      const ctx = cv.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      if (!picked.length) return;
+
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const s of picked) {
+        for (const v of s.temps) {
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+        }
+      }
+      if (!Number.isFinite(lo)) return;
+      lo = Math.floor((lo - 2) / 10) * 10;
+      hi = Math.ceil((hi + 2) / 10) * 10;
+      if (hi - lo < 20) hi = lo + 20;
+
+      const padL = 34;
+      const padR = 8;
+      const padT = 8;
+      const padB = 18;
+      const plotW = Math.max(10, w - padL - padR);
+      const plotH = Math.max(10, h - padT - padB);
+      const muted = "rgba(150,150,150,.85)";
+      ctx.font = "10px system-ui, sans-serif";
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "rgba(128,128,128,.22)";
+      ctx.fillStyle = muted;
+      for (let i = 0; i <= 4; i += 1) {
+        const y = padT + plotH * i / 4;
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(w - padR, y);
+        ctx.stroke();
+        ctx.fillText(String(Math.round(hi - (hi - lo) * i / 4)), 4, y + 3);
+      }
+
+      for (const s of picked) {
+        ctx.strokeStyle = s.color;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        const n = s.temps.length;
+        for (let i = 0; i < n; i += 1) {
+          const x = padL + plotW * (i / (n - 1));
+          const y = padT + plotH * (1 - (s.temps[i] - lo) / (hi - lo));
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+
+      const longest = picked.reduce((a, b) =>
+        (b.temps.length > a.temps.length ? b : a));
+      const spanS = (longest.temps.length - 1) * tempChart.interval * longest.step;
+      const end = tempChart.at || Date.now();
+      const hhmm = (ms) => {
+        const d = new Date(ms);
+        return `${String(d.getHours()).padStart(2, "0")}:` +
+               `${String(d.getMinutes()).padStart(2, "0")}`;
+      };
+      ctx.fillStyle = muted;
+      ctx.fillText(hhmm(end - spanS * 1000), padL, h - 5);
+      ctx.textAlign = "right";
+      ctx.fillText(hhmm(end), w - padR, h - 5);
+      ctx.textAlign = "left";
     }
 
     function enhancedFormatTemperature(value) {
@@ -11284,9 +11420,13 @@ createApp({
     let controlTimer = null;
     let webcamRetryTick = 0;
     let motionPollCounter = 0;
+    let tempChartTick = 0;
     function controlPoll() {
       loadPrintControl();
       if (++motionPollCounter % 3 === 1) loadMotion();
+      // The history only moves once a second; polling it as often as the
+      // card would be waste.
+      if (++tempChartTick % 3 === 1) loadTempChart();
       loadConsole();
       // No camera yet (Moonraker was slow, or it was added later): look again
       // every ~10 s while the tab is open instead of waiting for a click.
@@ -11300,6 +11440,7 @@ createApp({
       if (!shown) return;
       loadPrintControlLimits();
       controlPoll();
+      loadTempChart();
       controlTimer = setInterval(controlPoll, CONTROL_POLL_MS);
     }, {immediate: true});
     onUnmounted(() => clearInterval(controlTimer));
@@ -12386,6 +12527,8 @@ createApp({
       enhancedActivePrintFilament, enhancedActiveFilamentColorStyle,
       enhancedActiveFilamentTitle,
       enhancedTemperatures, enhancedTemperatureBusy,
+      tempChart, tempChartEl, tempChartLegend, tempChartHasData,
+      loadTempChart, drawTempChart,
       enhancedTemperatureDisplayLabel, enhancedFormatTemperature,
       enhancedTemperatureControllable, enhancedTemperatureDraftValue,
       enhancedSetTemperatureDraft, enhancedSetTemperature,

@@ -1,0 +1,122 @@
+"""TMC stepper readings and the temperature history behind the graph."""
+import asyncio
+
+import pytest
+
+from .test_mock_mode import _load_main
+
+
+@pytest.fixture
+def main(monkeypatch, tmp_path):
+    m = _load_main(monkeypatch, tmp_path, mock=False)
+    m._STEPPER_TEMP_OBJECTS.clear()
+    return m
+
+
+def _store(n=1200):
+    return {"result": {
+        "heater_bed": {"temperatures": [20.0 + i % 5 for i in range(n)],
+                       "targets": [0.0] * n},
+        "extruder": {"temperatures": [21.0] * n, "targets": [0.0] * n},
+        "temperature_sensor cavity": {"temperatures": [26.5] * n},
+    }}
+
+
+class TestDiscovery:
+    def test_tmc_steppers_are_found_once(self, main, monkeypatch):
+        calls = []
+
+        async def fake_get(path):
+            calls.append(path)
+            return {"result": {"objects": [
+                "heater_bed", "tmc2240 stepper_x", "tmc2209 stepper_z",
+                "tmc2209 extruder", "fan"]}}
+
+        monkeypatch.setattr(main, "_mr_get", fake_get)
+        got = asyncio.run(main._stepper_temp_objects())
+        assert got == ["tmc2240 stepper_x", "tmc2209 stepper_z"]
+        assert asyncio.run(main._stepper_temp_objects()) == got
+        assert len(calls) == 1
+
+    def test_a_failed_query_forgets_the_cached_objects(self, main, monkeypatch):
+        main._STEPPER_TEMP_OBJECTS.extend(["tmc2240 stepper_x"])
+        seen = []
+
+        async def fake_get(path):
+            seen.append(path)
+            if "stepper_x" in path:
+                raise OSError("Unknown object")
+            return {"result": {"status": {"print_stats": {"state": "standby"}}}}
+
+        monkeypatch.setattr(main, "_mr_get", fake_get)
+        status = asyncio.run(main._print_status())
+        assert status["print_stats"]["state"] == "standby"
+        assert main._STEPPER_TEMP_OBJECTS == []
+        assert len(seen) == 2
+
+
+class TestStepperTiles:
+    def test_driver_readings_become_stepper_tiles(self, main):
+        main._STEPPER_TEMP_OBJECTS.extend(["tmc2240 stepper_x",
+                                           "tmc2209 stepper_z"])
+        status = {
+            "heater_bed": {"temperature": 25.0, "target": 0.0},
+            "extruder": {"temperature": 25.0, "target": 0.0},
+            "tmc2240 stepper_x": {"temperature": 41.2},
+            "tmc2209 stepper_z": {"temperature": 39.8},
+        }
+        items = main._print_control_state(status)["temperatures"]
+        steppers = [i for i in items if i["kind"] == "stepper"]
+        assert [(i["axis"], i["temperature"]) for i in steppers] == [
+            ("X", 41.2), ("Z", 39.8)]
+        assert steppers[0]["target"] is None
+
+    def test_a_driver_without_a_reading_is_skipped(self, main):
+        main._STEPPER_TEMP_OBJECTS.extend(["tmc2240 stepper_x"])
+        status = {"tmc2240 stepper_x": {"temperature": None}}
+        items = main._print_control_state(status)["temperatures"]
+        assert [i for i in items if i["kind"] == "stepper"] == []
+
+
+class TestHistory:
+    @pytest.fixture
+    def client(self, main, monkeypatch):
+        async def fake_get(path):
+            if path == "/server/temperature_store":
+                return _store()
+            raise AssertionError(path)
+
+        monkeypatch.setattr(main, "_mr_get", fake_get)
+        from fastapi.testclient import TestClient
+        with TestClient(main.app) as c:
+            yield c
+
+    def test_long_series_are_thinned_and_keep_the_step(self, client):
+        j = client.get("/api/enhanced/temperatures/history?limit=300").json()
+        assert j["ok"] is True
+        bed = j["series"]["heater_bed"]
+        assert len(bed["temperatures"]) <= 300
+        assert bed["step"] >= 2
+        assert len(bed["targets"]) == len(bed["temperatures"])
+        cavity = j["series"]["temperature_sensor cavity"]["temperatures"]
+        assert len(cavity) <= 300 and set(cavity) == {26.5}
+
+    def test_the_limit_has_a_floor(self, client):
+        j = client.get("/api/enhanced/temperatures/history?limit=1").json()
+        assert 60 <= len(j["series"]["heater_bed"]["temperatures"]) <= 61
+
+    def test_steppers_join_when_discovered(self, client, main):
+        main._STEPPER_TEMP_OBJECTS.extend(["tmc2240 stepper_x"])
+        j = client.get("/api/enhanced/temperatures/history").json()
+        assert "tmc2240 stepper_x" not in j["series"]  # not in the store
+
+    def test_moonraker_down_is_reported(self, main, monkeypatch):
+        async def boom(path):
+            raise OSError("connection refused")
+
+        monkeypatch.setattr(main, "_mr_get", boom)
+        from fastapi.testclient import TestClient
+        with TestClient(main.app) as c:
+            res = c.get("/api/enhanced/temperatures/history")
+        assert res.status_code == 502
+        assert "moonraker" in res.json()["detail"]

@@ -1814,7 +1814,11 @@
       "klipper_config": "Klipper Yapılandırması",
       "klipper_path": "Klipper Yolu",
       "python": "Python",
-      "process_id": "İşlem Kimliği"
+      "process_id": "İşlem Kimliği",
+      "temp_stepper": "Step Motor",
+      "driver_sensor": "Motor sürücü sensörü",
+      "chart_title": "Sıcaklık geçmişi",
+      "chart_empty": "Sıcaklık verisi bekleniyor…"
     }
   },
   "msg": {

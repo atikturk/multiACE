@@ -1447,6 +1447,12 @@
       "calibration": "Calibration",
       "filament": "Filament Operations",
       "other": "Other Macros"
+    },
+    "controls": {
+      "temp_stepper": "Stepper",
+      "driver_sensor": "Motor driver sensor",
+      "chart_title": "Temperature history",
+      "chart_empty": "Waiting for temperature data…"
     }
   },
   "msg": {
