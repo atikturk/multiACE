@@ -10588,7 +10588,7 @@ createApp({
     const printCtl = reactive({
       speed_factor: 100, extrude_factor: 100, fan: 0, z_offset: 0, light: null, detection: null, enclosure: null,
       nozzle: {temp: null, target: null}, bed: {temp: null, target: null},
-      progress: 0, message: "", state: "", filename: "",
+      progress: 0, message: "", state: "", filename: "", active_toolhead: null,
       elapsed_s: null, remaining_s: null, total_duration_s: null,
       finish_at: null, current_layer: null, total_layer: null,
       filament_used: null,
@@ -10680,7 +10680,7 @@ createApp({
     }
 
     const enhancedActivePrintFilament = computed(() => {
-      const active = state.active_toolhead ?? state.active_tool;
+      const active = printCtl.active_toolhead ?? state.active_toolhead ?? state.active_tool;
       if (active == null) return null;
       const th = (state.toolheads || []).find(
         x => Number(x.idx) === Number(active));

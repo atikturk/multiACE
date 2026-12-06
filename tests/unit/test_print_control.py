@@ -40,6 +40,7 @@ def printer(main, monkeypatch):
     P.gets = []
     P.post_error = None
     main._PRINT_META_CACHE.clear()
+    main._PRINT_PREP.clear()
 
     async def fake_get(path):
         P.gets.append(path)
@@ -601,6 +602,7 @@ class TestState:
                      "z_offset": -0.123, "light": 75.0, "detection": None, "enclosure": None, "nozzle": {"temp": 201.5, "target": 210},
                      "bed": {"temp": 59.9, "target": 60}, "progress": 43.2,
                      "message": "hi", "state": "printing", "filename": "a.gcode",
+                     "active_toolhead": 0,
                      "elapsed_s": 0.0,
                      "remaining_s": None, "total_duration_s": None,
                      "finish_at": None, "current_layer": None,
@@ -672,6 +674,41 @@ class TestState:
                         "first_layer_height": 0.2}
         j = client.get("/api/print-control").json()
         assert j["current_layer"] == 18
+
+    def test_start_gcode_time_is_added_to_the_plan(self, client, printer):
+        printer.meta = {"estimated_time": 600.0, "layer_count": 100,
+                        "layer_height": 0.2, "first_layer_height": 0.2}
+        printer.status = {"virtual_sdcard": {"progress": 0.03},
+                          "print_stats": {"state": "printing", "print_duration": 120.0,
+                                          "filename": "p.gcode"},
+                          "gcode_move": {"gcode_position": [0, 0, 0.2, 0]}}
+        j = client.get("/api/print-control").json()
+        assert j["total_duration_s"] == 720.0  # 600 s of print + 120 s of start gcode
+        assert j["remaining_s"] == 600.0
+
+        printer.status = {"virtual_sdcard": {"progress": 0.5},
+                          "print_stats": {"state": "printing", "print_duration": 300.0,
+                                          "filename": "p.gcode"},
+                          "gcode_move": {"gcode_position": [0, 0, 5.0, 0]}}
+        j = client.get("/api/print-control").json()
+        assert j["total_duration_s"] == 720.0
+        assert j["remaining_s"] == 420.0
+
+    def test_second_print_of_the_same_file_measures_prep_again(self, client, printer):
+        printer.meta = {"estimated_time": 600.0, "layer_count": 100,
+                        "layer_height": 0.2, "first_layer_height": 0.2}
+        printer.status = {"virtual_sdcard": {"progress": 0.03},
+                          "print_stats": {"state": "printing", "print_duration": 120.0,
+                                          "filename": "p.gcode"},
+                          "gcode_move": {"gcode_position": [0, 0, 0.2, 0]}}
+        client.get("/api/print-control")
+        printer.status = {"virtual_sdcard": {"progress": 0.02},
+                          "print_stats": {"state": "printing", "print_duration": 30.0,
+                                          "filename": "p.gcode"},
+                          "gcode_move": {"gcode_position": [0, 0, 20.0, 0]}}
+        j = client.get("/api/print-control").json()
+        assert j["total_duration_s"] == 600.0
+        assert j["remaining_s"] == 588.0
 
     def test_reported_layer_wins_over_z(self, client, printer):
         printer.status = {"virtual_sdcard": {"progress": 0.25},

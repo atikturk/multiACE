@@ -3240,6 +3240,8 @@ async def _print_status() -> dict:
 
 _PRINT_META_TTL = 60.0
 _PRINT_META_CACHE: dict = {}
+# filename -> seconds the start gcode spent before the first layer
+_PRINT_PREP: dict = {}
 
 async def _print_metadata(filename: str) -> dict:
     """Slicer metadata (layer count, estimated time) for the running job.
@@ -3341,13 +3343,51 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
         slicer_total = float(meta.get("estimated_time") or 0.0) or None
     except (TypeError, ValueError):
         slicer_total = None
+    try:
+        layer_height = float(meta.get("layer_height") or 0.0)
+        first_height = float(meta.get("first_layer_height") or layer_height)
+    except (TypeError, ValueError):
+        layer_height = first_height = 0.0
+    pos = (status.get("gcode_move") or {}).get("gcode_position") or []
+    try:
+        z = float(pos[2])
+    except (TypeError, ValueError, IndexError):
+        z = None
+
+    def _layer(value):
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            return None
+        return n if n > 0 else None
+
+    # The start gcode (heat, home, mesh, purge) runs before the first layer
+    # and the slicer's estimate does not cover it, so the planned duration is
+    # that estimate plus the measured wait for layer 1.
+    name = stats.get("filename") or ""
+    prep_s = _PRINT_PREP.get(name) if name else None
+    if prep_s is not None and elapsed_s is not None and elapsed_s < prep_s:
+        prep_s = None  # the same file printed again
+    if prep_s is None and elapsed_s is not None and state in ("printing", "paused"):
+        on_first_layer = (_layer(info.get("current_layer")) == 1
+                          or (z is not None and first_height > 0
+                              and 0 < z <= first_height + 0.15))
+        if on_first_layer:
+            prep_s = elapsed_s
+            if len(_PRINT_PREP) > 50:
+                _PRINT_PREP.clear()
+            _PRINT_PREP[name] = prep_s
+
     remaining_s = total_duration_s = finish_at = None
     if state in ("printing", "paused") and 0.0 < progress < 100.0:
         if slicer_total:
-            # The slicer's own estimate, scaled by what is left to print:
-            # steadier than elapsed/progress, which over-reports early on.
-            remaining_s = round(slicer_total * (1.0 - progress / 100.0), 1)
-            total_duration_s = round(slicer_total, 1)
+            planned = slicer_total + (prep_s or 0.0)
+            if elapsed_s and prep_s is not None:
+                remaining_s = round(max(0.0, planned - elapsed_s), 1)
+            else:
+                # Layer 1 has not started yet: the estimate is all we have.
+                remaining_s = round(slicer_total * (1.0 - progress / 100.0), 1)
+            total_duration_s = round(planned, 1)
         elif elapsed_s:
             estimated_total = elapsed_s * 100.0 / progress
             remaining_s = round(max(0.0, estimated_total - elapsed_s), 1)
@@ -3357,13 +3397,6 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
     elif elapsed_s and progress >= 100.0:
         remaining_s = 0.0
         total_duration_s = elapsed_s
-
-    def _layer(value):
-        try:
-            n = int(value)
-        except (TypeError, ValueError):
-            return None
-        return n if n > 0 else None
 
     current_layer = _layer(info.get("current_layer"))
     total_layer = _layer(info.get("total_layer"))
@@ -3377,16 +3410,8 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
         # when it agrees with the estimate.
         progress_layer = max(1, min(layer_count,
                                     int(round(progress / 100.0 * layer_count))))
-        pos = (status.get("gcode_move") or {}).get("gcode_position") or []
-        try:
-            z = float(pos[2])
-            layer_height = float(meta.get("layer_height") or 0.0)
-            first_height = float(meta.get("first_layer_height") or layer_height)
-        except (TypeError, ValueError, IndexError):
-            z = layer_height = 0.0
-            first_height = 0.0
         z_layer = None
-        if z > 0 and layer_height > 0:
+        if z is not None and z > 0 and layer_height > 0:
             z_layer = max(1, min(layer_count,
                                  1 + int(round(max(0.0, z - first_height) / layer_height))))
         current_layer = (z_layer
@@ -3441,6 +3466,7 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
         "progress": progress,
         "message":  (status.get("display_status") or {}).get("message") or "",
         "state":    state,
+        "active_toolhead": _EXTRUDERS.index(_active_extruder(status)),
         "elapsed_s": elapsed_s,
         "remaining_s": remaining_s,
         "total_duration_s": total_duration_s,
