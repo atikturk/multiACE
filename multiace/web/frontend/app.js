@@ -20,8 +20,8 @@ createApp({
     const CALIBRATION_TAB = true;
     // Orca profile section in Config (profile download + tool map).
     const ORCA_SECTION = true;
-    const _validTabs = new Set(["dashboard", "control", "enhanced_macros", "history", "queue", "favorites", "gcode", "spools", "config", "devices",
-      "diagnostics"]);
+    const _validTabs = new Set(["dashboard", "control", "enhanced_macros", "history", "queue", "favorites", "gcode", "timelapse", "spools", "config",
+      "devices", "diagnostics"]);
     if (CALIBRATION_TAB) _validTabs.add("calibration");
     const _storedTab = safeStore.getItem("multiace.tab");
     const _isPluginTab = (s) => typeof s === "string" && s.startsWith("plugin:");
@@ -80,6 +80,8 @@ createApp({
                   label: t("ui.tabs.favorites")});
       items.push({key: "gcode", group: "printhub",
                   label: t("ui.tabs.gcode")});
+      items.push({key: "timelapse", group: "printhub",
+                  label: t("ui.tabs.timelapse")});
       items.push({key: "spools", label: t("ui.tabs.spools")});
       // Config children: Settings (the tab key stays "config"), Devices
       // (unit places, names, firmware flash) and Calibration (bowden path).
@@ -10967,6 +10969,107 @@ createApp({
       ctx.textAlign = "left";
     }
 
+    // --- timelapse files --------------------------------------------------
+    // The videos live in Moonraker's timelapse folder; the backend lists
+    // them and streams the bytes with Range passed through, so the native
+    // player can seek without pulling the whole file.
+    const tlTab = reactive({
+      files: [], total: 0, error: "", loading: false, query: "",
+      selected: {}, playing: "", deleting: false,
+    });
+
+    const tlFiltered = computed(() => {
+      const q = tlTab.query.trim().toLowerCase();
+      if (!q) return tlTab.files;
+      return tlTab.files.filter(f => String(f.path).toLowerCase().includes(q));
+    });
+    const tlSelectedPaths = computed(() =>
+      Object.keys(tlTab.selected).filter(path => tlTab.selected[path]));
+    const tlSelectedCount = computed(() => tlSelectedPaths.value.length);
+    const tlAllSelected = computed(() => tlFiltered.value.length > 0
+      && tlFiltered.value.every(f => tlTab.selected[f.path]));
+    const tlSelectedBytes = computed(() => tlTab.files
+      .filter(f => tlTab.selected[f.path])
+      .reduce((sum, f) => sum + (Number(f.size) || 0), 0));
+
+    async function loadTimelapse() {
+      if (tlTab.loading) return;
+      tlTab.loading = true;
+      try {
+        const res = await fetch(`${API}/timelapse/files`);
+        const body = await res.json();
+        if (!res.ok || body.ok === false)
+          throw new Error(body.detail || body.error || `HTTP ${res.status}`);
+        tlTab.files = body.files || [];
+        tlTab.total = Number(body.total_bytes) || 0;
+        tlTab.error = "";
+        const keep = {};
+        for (const f of tlTab.files) {
+          if (tlTab.selected[f.path]) keep[f.path] = true;
+        }
+        tlTab.selected = keep;
+      } catch (e) {
+        tlTab.error = String(e?.message || e);
+      } finally {
+        tlTab.loading = false;
+      }
+    }
+
+    function tlToggle(path) {
+      tlTab.selected[path] = !tlTab.selected[path];
+    }
+
+    function tlToggleAll() {
+      const on = !tlAllSelected.value;
+      for (const f of tlFiltered.value) tlTab.selected[f.path] = on;
+    }
+
+    async function tlDeleteSelected() {
+      const paths = tlSelectedPaths.value;
+      if (!paths.length || tlTab.deleting) return;
+      if (!window.confirm(t("ui.timelapse.confirm_delete", {n: paths.length})))
+        return;
+      tlTab.deleting = true;
+      const failed = [];
+      for (const path of paths) {
+        try {
+          const res = await fetch(
+            `${API}/timelapse/file?path=${encodeURIComponent(path)}`,
+            {method: "DELETE"});
+          if (!res.ok) failed.push(path);
+        } catch (e) {
+          failed.push(path);
+        }
+      }
+      tlTab.deleting = false;
+      if (failed.length) tlTab.error = t("ui.timelapse.delete_failed", {n: failed.length});
+      if (tlTab.playing && paths.includes(tlTab.playing)) tlTab.playing = "";
+      await loadTimelapse();
+    }
+
+    function tlPlay(path) {
+      tlTab.playing = path;
+    }
+
+    function tlClose() {
+      tlTab.playing = "";
+    }
+
+    function tlVideoSrc(path) {
+      return `${API}/timelapse/video?path=${encodeURIComponent(path)}`;
+    }
+
+    function tlDate(ts) {
+      const n = Number(ts);
+      if (!Number.isFinite(n) || n <= 0) return "–";
+      return new Date(n * 1000).toLocaleString();
+    }
+
+    // immediate: a reload while the tab is already open must still load.
+    watch(tab, (value) => {
+      if (value === "timelapse" && !tlTab.files.length) loadTimelapse();
+    }, {immediate: true});
+
     // --- G-code viewer ---------------------------------------------------
     // The files live on the printer, so this tab only moves bytes and
     // drives the renderer from gcode_preview.js: that module parses in a
@@ -11140,7 +11243,7 @@ createApp({
       if (value !== "gcode") return;
       if (!gcodeTab.files.length) loadGcodeFiles();
       nextTick(gcodeResize);
-    });
+    }, {immediate: true});
 
     window.addEventListener("resize", () => {
       if (tab.value === "gcode") gcodeResize();
@@ -12734,6 +12837,9 @@ createApp({
       gcodeTab, gcodeCanvas, gcodeViewOptions, loadGcodeFiles, openGcode,
       gcodeSetLayer, gcodeSetView, gcodeSetToggle, gcodePreset,
       gcodeResize, gcodeFileSize,
+      tlTab, tlFiltered, tlSelectedCount, tlSelectedBytes, tlAllSelected,
+      loadTimelapse, tlToggle, tlToggleAll, tlDeleteSelected, tlPlay,
+      tlClose, tlVideoSrc, tlDate,
       loadTempChart, drawTempChart,
       enhancedTemperatureDisplayLabel, enhancedFormatTemperature,
       enhancedTemperatureControllable, enhancedTemperatureDraftValue,

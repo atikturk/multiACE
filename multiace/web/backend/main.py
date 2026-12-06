@@ -1575,6 +1575,90 @@ async def gcode_download(path: str):
     return StreamingResponse(_pump(), media_type="application/octet-stream")
 
 
+# --- timelapse files ------------------------------------------------------
+def _timelapse_url(path: str) -> str:
+    return (f"{MOONRAKER_URL}/server/files/timelapse/"
+            + urllib.parse.quote(_gcode_rel_path(path), safe="/"))
+
+
+@app.get("/api/timelapse/files")
+async def timelapse_files(limit: int = 500) -> dict:
+    """Videos in the timelapse folder, newest first."""
+    try:
+        data = await _mr_get("/server/files/list?root=timelapse")
+    except Exception as exc:
+        raise HTTPException(502, f"moonraker: {exc}")
+    files = []
+    for item in data.get("result") or []:
+        path = str(item.get("path") or "")
+        if not path:
+            continue
+        files.append({"path": path, "size": item.get("size"),
+                      "modified": item.get("modified")})
+    files.sort(key=lambda f: f.get("modified") or 0, reverse=True)
+    total = sum(int(f.get("size") or 0) for f in files)
+    return {"ok": True, "files": files[:max(1, min(5000, int(limit)))],
+            "total_bytes": total}
+
+
+@app.get("/api/timelapse/video")
+async def timelapse_video(path: str, request: Request):
+    """Stream one video, Range included so the player can seek.
+
+    The browser asks for byte ranges; Moonraker already answers those, so
+    the only job here is to pass the header down and the status back."""
+    from fastapi.responses import StreamingResponse
+
+    url = _timelapse_url(path)
+    headers = {}
+    rng = request.headers.get("range")
+    if rng:
+        headers["Range"] = rng
+    client = httpx.AsyncClient(timeout=120.0)
+    try:
+        resp = await client.send(
+            client.build_request("GET", url, headers=headers), stream=True)
+    except Exception as exc:
+        await client.aclose()
+        raise HTTPException(502, f"moonraker: {exc}")
+    if resp.status_code not in (200, 206):
+        await resp.aclose()
+        await client.aclose()
+        raise HTTPException(404, "file not found")
+
+    passthrough = {}
+    for name in ("content-type", "content-length", "content-range",
+                 "accept-ranges", "last-modified"):
+        value = resp.headers.get(name)
+        if value:
+            passthrough[name] = value
+    passthrough.setdefault("accept-ranges", "bytes")
+
+    async def _pump():
+        try:
+            async for chunk in resp.aiter_bytes():
+                yield chunk
+        finally:
+            await resp.aclose()
+            await client.aclose()
+
+    return StreamingResponse(_pump(), status_code=resp.status_code,
+                             headers=passthrough)
+
+
+@app.delete("/api/timelapse/file")
+async def timelapse_delete(path: str) -> dict:
+    url = _timelapse_url(path)
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        try:
+            resp = await client.delete(url)
+        except Exception as exc:
+            raise HTTPException(502, f"moonraker: {exc}")
+    if resp.status_code not in (200, 204):
+        raise HTTPException(resp.status_code, "delete failed")
+    return {"ok": True}
+
+
 @app.get("/api/enhanced/diagnostics/logs")
 async def enhanced_diagnostic_logs(
     request: Request,

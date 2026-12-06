@@ -3752,3 +3752,190 @@ html[data-theme="new"] .temperature-grid > .temperature-card .temperature-readon
   font-size: .68rem;
   opacity: .6;
 }
+
+/* ENHANCED_2_TIMELAPSE_V1 */
+.tl-page {
+  padding-top: 6px;
+}
+
+.tl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: calc(100vh - 170px);
+  min-height: 360px;
+  padding: 12px 14px;
+  border: 1px solid rgba(128, 128, 128, .28);
+  border-radius: 10px;
+  background: rgba(128, 128, 128, .04);
+}
+
+.tl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.tl-head h2 {
+  margin: 0;
+  font-size: .82rem;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  opacity: .85;
+}
+
+.tl-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tl-search {
+  width: 220px;
+  padding: 5px 9px;
+  border: 1px solid rgba(128, 128, 128, .35);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, .18);
+  color: inherit;
+  font-size: .78rem;
+}
+
+.tl-total {
+  font-size: .72rem;
+  opacity: .7;
+  font-variant-numeric: tabular-nums;
+}
+
+.tl-btn {
+  padding: 4px 9px;
+  border: 1px solid rgba(128, 128, 128, .35);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: .74rem;
+  cursor: pointer;
+}
+
+.tl-btn:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.tl-danger:not(:disabled) {
+  border-color: rgba(220, 90, 90, .55);
+  color: #e08a8a;
+}
+
+.tl-table-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.tl-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .78rem;
+}
+
+.tl-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 7px 10px;
+  background: #10171b;
+  border-bottom: 1px solid rgba(128, 128, 128, .28);
+  font-weight: 600;
+  font-size: .72rem;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+  opacity: .8;
+  text-align: left;
+}
+
+.tl-table tbody td {
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(128, 128, 128, .12);
+}
+
+.tl-table tbody tr:hover { background: rgba(128, 128, 128, .08); }
+
+.tl-table tbody tr.active { background: rgba(79, 208, 192, .12); }
+
+.tl-check { width: 34px; }
+
+.tl-size {
+  width: 110px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  opacity: .8;
+}
+
+.tl-date {
+  width: 190px;
+  opacity: .75;
+  font-variant-numeric: tabular-nums;
+}
+
+.tl-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tl-name:hover { color: #4fd0c0; }
+
+.tl-empty { padding: 14px 10px; }
+
+.tl-player {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, .72);
+}
+
+.tl-player-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(1100px, 100%);
+  padding: 12px;
+  border: 1px solid rgba(128, 128, 128, .3);
+  border-radius: 10px;
+  background: #0c1114;
+}
+
+.tl-player-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: .78rem;
+  overflow: hidden;
+}
+
+.tl-player-head strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tl-player video {
+  width: 100%;
+  max-height: 70vh;
+  background: #000;
+  border-radius: 6px;
+}

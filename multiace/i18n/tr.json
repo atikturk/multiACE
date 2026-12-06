@@ -87,7 +87,8 @@
       "devices": "Cihazlar",
       "diagnostics": "Tanılama ve Günlükler",
       "enhanced_macros": "Makrolar",
-      "gcode": "G-Kod"
+      "gcode": "G-Kod",
+      "timelapse": "Hızlandırılmış Çekim"
     },
     "common": {
       "active": "aktif",
@@ -1835,6 +1836,21 @@
       "view_speed": "Hız",
       "view_width": "Genişlik",
       "view_height": "Yükseklik"
+    },
+    "timelapse": {
+      "title": "Hızlandırılmış çekim dosyaları",
+      "search": "ara",
+      "refresh": "Listeyi yenile",
+      "delete": "Sil",
+      "select_all": "Tümünü seç",
+      "name": "Ad",
+      "size": "Dosya boyutu",
+      "modified": "Son değiştirme",
+      "total": "Toplam boyut",
+      "no_files": "Kayıt yok.",
+      "no_match": "Aramayla eşleşen dosya yok.",
+      "confirm_delete": "{n} dosya silinsin mi?",
+      "delete_failed": "{n} dosya silinemedi."
     }
   },
   "msg": {

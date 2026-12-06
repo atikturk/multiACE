@@ -1131,6 +1131,75 @@
       </div>
     </section>
 
+    <!-- Timelapse files: what Moonraker recorded, with a player and delete. -->
+    <section v-show="tab === 'timelapse'" class="tl-page">
+      <div class="tl-card">
+        <div class="tl-head">
+          <h2>{{ t('ui.timelapse.title') }}</h2>
+          <div class="tl-tools">
+            <input class="tl-search" type="search" v-model="tlTab.query"
+                   :placeholder="t('ui.timelapse.search')">
+            <span class="tl-total" :title="t('ui.timelapse.total')">
+              {{ gcodeFileSize(tlTab.total) }}</span>
+            <button class="tl-btn" @click="loadTimelapse()" :disabled="tlTab.loading"
+                    :title="t('ui.timelapse.refresh')">⟳</button>
+            <button class="tl-btn tl-danger" @click="tlDeleteSelected()"
+                    :disabled="!tlSelectedCount || tlTab.deleting">
+              {{ t('ui.timelapse.delete') }}
+              <span v-if="tlSelectedCount">
+                ({{ tlSelectedCount }} · {{ gcodeFileSize(tlSelectedBytes) }})</span>
+            </button>
+          </div>
+        </div>
+        <p v-if="tlTab.error" class="error small">{{ tlTab.error }}</p>
+        <div class="tl-table-wrap">
+          <table class="tl-table">
+            <thead>
+              <tr>
+                <th class="tl-check">
+                  <input type="checkbox" :checked="tlAllSelected"
+                         :aria-label="t('ui.timelapse.select_all')"
+                         @change="tlToggleAll()">
+                </th>
+                <th>{{ t('ui.timelapse.name') }}</th>
+                <th class="tl-size">{{ t('ui.timelapse.size') }}</th>
+                <th class="tl-date">{{ t('ui.timelapse.modified') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="f in tlFiltered" :key="f.path"
+                  :class="{active: tlTab.playing === f.path}">
+                <td class="tl-check">
+                  <input type="checkbox" :checked="!!tlTab.selected[f.path]"
+                         @change="tlToggle(f.path)">
+                </td>
+                <td>
+                  <button class="tl-name" :title="f.path" @click="tlPlay(f.path)">
+                    {{ f.path }}
+                  </button>
+                </td>
+                <td class="tl-size">{{ gcodeFileSize(f.size) }}</td>
+                <td class="tl-date">{{ tlDate(f.modified) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="!tlFiltered.length && !tlTab.loading" class="muted small tl-empty">
+            {{ tlTab.files.length ? t('ui.timelapse.no_match')
+                                  : t('ui.timelapse.no_files') }}</p>
+        </div>
+      </div>
+
+      <div v-if="tlTab.playing" class="tl-player" @click.self="tlClose()">
+        <div class="tl-player-box">
+          <div class="tl-player-head">
+            <strong>{{ tlTab.playing }}</strong>
+            <button class="tl-btn" @click="tlClose()">✕</button>
+          </div>
+          <video :src="tlVideoSrc(tlTab.playing)" controls autoplay playsinline></video>
+        </div>
+      </div>
+    </section>
+
     <section v-show='tab === `calibration`' class='calibration-page'>
       <div class='calibration-heading'>
         <div>

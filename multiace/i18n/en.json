@@ -86,7 +86,8 @@
       "devices": "Devices",
       "diagnostics": "Diagnostics & Logs",
       "enhanced_macros": "Macros",
-      "gcode": "G-code"
+      "gcode": "G-code",
+      "timelapse": "Timelapse"
     },
     "common": {
       "active": "act",
@@ -1469,6 +1470,21 @@
       "view_speed": "Speed",
       "view_width": "Width",
       "view_height": "Height"
+    },
+    "timelapse": {
+      "title": "Timelapse files",
+      "search": "search",
+      "refresh": "Refresh list",
+      "delete": "Delete",
+      "select_all": "Select all",
+      "name": "Name",
+      "size": "File size",
+      "modified": "Last modified",
+      "total": "Total size",
+      "no_files": "No recordings.",
+      "no_match": "No file matches the search.",
+      "confirm_delete": "Delete {n} file(s)?",
+      "delete_failed": "{n} file(s) could not be deleted."
     }
   },
   "msg": {
