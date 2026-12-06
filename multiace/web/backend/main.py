@@ -3238,6 +3238,31 @@ async def _print_status() -> dict:
     _LAST_PRINT_STATUS_TS = time.time()
     return status
 
+_PRINT_META_TTL = 60.0
+_PRINT_META_CACHE: dict = {}
+
+async def _print_metadata(filename: str) -> dict:
+    """Slicer metadata (layer count, estimated time) for the running job.
+
+    print_stats carries no time estimate, so the control card can only show
+    one by reading the file metadata Moonraker parsed at upload time.
+    """
+    name = (filename or "").strip()
+    if not name:
+        return {}
+    now = time.time()
+    cached = _PRINT_META_CACHE.get(name)
+    if cached and now - cached[0] < _PRINT_META_TTL:
+        return cached[1]
+    try:
+        data = await _mr_get("/server/files/metadata?filename="
+                             + urllib.parse.quote(name))
+    except httpx.HTTPError:
+        return {}
+    result = data.get("result") or {}
+    _PRINT_META_CACHE[name] = (now, result)
+    return result
+
 def _active_extruder(status: dict) -> str:
     name = str((status.get("toolhead") or {}).get("extruder") or "extruder")
     return name if name in _EXTRUDERS else "extruder"
@@ -3292,14 +3317,77 @@ def _enclosure_state(status: dict):
             out[key] = _pct(obj.get("speed") if isinstance(obj, dict) else None, 0.0)
     return out
 
-def _print_control_state(status: dict) -> dict:
+def _print_control_state(status: dict, meta: dict | None = None) -> dict:
     """Speed, flow, fan, temperatures and progress, READ BACK from
     Moonraker so a change made on the printer's display shows up here."""
     stats = status.get("print_stats") or {}
+    info = stats.get("info") or {}
     try:
         elapsed_s = round(max(0.0, float(stats.get("print_duration") or 0)), 1)
     except (TypeError, ValueError, OverflowError):
         elapsed_s = None
+    try:
+        progress = round(float(
+            (status.get("virtual_sdcard") or {}).get("progress") or 0.0) * 100.0, 1)
+    except (TypeError, ValueError):
+        progress = 0.0
+    state = stats.get("state") or ""
+
+    # Moonraker reports elapsed time and file progress, not a slicer
+    # estimate, so the total is derived from those two. Layer numbers only
+    # exist when the gcode carried SET_PRINT_STATS_INFO.
+    meta = meta or {}
+    try:
+        slicer_total = float(meta.get("estimated_time") or 0.0) or None
+    except (TypeError, ValueError):
+        slicer_total = None
+    remaining_s = total_duration_s = finish_at = None
+    if state in ("printing", "paused") and 0.0 < progress < 100.0:
+        if slicer_total:
+            # The slicer's own estimate, scaled by what is left to print:
+            # steadier than elapsed/progress, which over-reports early on.
+            remaining_s = round(slicer_total * (1.0 - progress / 100.0), 1)
+            total_duration_s = round(slicer_total, 1)
+        elif elapsed_s:
+            estimated_total = elapsed_s * 100.0 / progress
+            remaining_s = round(max(0.0, estimated_total - elapsed_s), 1)
+            total_duration_s = round(estimated_total, 1)
+        if remaining_s is not None:
+            finish_at = int(round(time.time() + remaining_s))
+    elif elapsed_s and progress >= 100.0:
+        remaining_s = 0.0
+        total_duration_s = elapsed_s
+
+    def _layer(value):
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            return None
+        return n if n > 0 else None
+
+    current_layer = _layer(info.get("current_layer"))
+    total_layer = _layer(info.get("total_layer"))
+    layer_count = _layer(meta.get("layer_count"))
+    if total_layer is None:
+        total_layer = layer_count
+    if current_layer is None and layer_count and state in ("printing", "paused"):
+        # Slicers that skip SET_PRINT_STATS_INFO still give the layer count
+        # and heights in the metadata; the nozzle's Z tells us where we are.
+        pos = (status.get("gcode_move") or {}).get("gcode_position") or []
+        try:
+            z = float(pos[2])
+            layer_height = float(meta.get("layer_height") or 0.0)
+            first_height = float(meta.get("first_layer_height") or layer_height)
+        except (TypeError, ValueError, IndexError):
+            z = layer_height = 0.0
+            first_height = 0.0
+        if z > 0 and layer_height > 0:
+            current_layer = max(1, min(layer_count,
+                                     1 + int(round(max(0.0, z - first_height) / layer_height))))
+    try:
+        filament_used = round(float(stats.get("filament_used")), 1)
+    except (TypeError, ValueError):
+        filament_used = None
     gm = status.get("gcode_move") or {}
     ext = status.get(_active_extruder(status)) or {}
     bed = status.get("heater_bed") or {}
@@ -3342,11 +3430,16 @@ def _print_control_state(status: dict) -> dict:
         "temperatures": temp_items,
         "nozzle": {"temp": ext.get("temperature"), "target": ext.get("target")},
         "bed":    {"temp": bed.get("temperature"), "target": bed.get("target")},
-        "progress": round(float(
-            (status.get("virtual_sdcard") or {}).get("progress") or 0.0) * 100.0, 1),
+        "progress": progress,
         "message":  (status.get("display_status") or {}).get("message") or "",
-        "state":    (status.get("print_stats") or {}).get("state") or "",
+        "state":    state,
         "elapsed_s": elapsed_s,
+        "remaining_s": remaining_s,
+        "total_duration_s": total_duration_s,
+        "finish_at": finish_at,
+        "current_layer": current_layer,
+        "total_layer": total_layer,
+        "filament_used": filament_used,
         "filename": (status.get("print_stats") or {}).get("filename") or "",
     }
 
@@ -3584,7 +3677,10 @@ async def print_control_state(request: Request) -> dict:
     if _mock_enabled(request):
         return {**(_mock_load("mock_print_control.json") or {}), "mock": True}
     try:
-        return _print_control_state(await _print_status())
+        status = await _print_status()
+        meta = await _print_metadata(
+            (status.get("print_stats") or {}).get("filename") or "")
+        return _print_control_state(status, meta)
     except httpx.HTTPError as e:
         raise HTTPException(502, f"moonraker: {e}")
 

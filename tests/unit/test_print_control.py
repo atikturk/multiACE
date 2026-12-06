@@ -35,14 +35,18 @@ def printer(main, monkeypatch):
         toolheads = []
         gets = []
         post_error = None
+        meta = {}
     P.sent = []
     P.gets = []
     P.post_error = None
+    main._PRINT_META_CACHE.clear()
 
     async def fake_get(path):
         P.gets.append(path)
         if "configfile" in path:
             return CFG
+        if "metadata" in path:
+            return {"result": P.meta}
         return {"result": {"status": P.status}}
 
     async def fake_post(path, body=None, timeout=30.0):
@@ -598,12 +602,74 @@ class TestState:
                      "bed": {"temp": 59.9, "target": 60}, "progress": 43.2,
                      "message": "hi", "state": "printing", "filename": "a.gcode",
                      "elapsed_s": 0.0,
+                     "remaining_s": None, "total_duration_s": None,
+                     "finish_at": None, "current_layer": None,
+                     "total_layer": None, "filament_used": None,
                      "temperatures": [
                          {"object": "heater_bed", "label": "Bed", "kind": "bed",
                           "temperature": 59.9, "target": 60, "power": None},
                          {"object": "extruder", "label": "E0 Nozzle", "kind": "nozzle",
                           "temperature": 201.5, "target": 210, "power": None},
                      ]}
+
+    def test_readback_derives_remaining_from_file_progress(self, client, printer):
+        # Moonraker has no slicer estimate: total = elapsed / progress.
+        printer.status = {
+            "virtual_sdcard": {"progress": 0.25},
+            "print_stats": {"state": "printing", "print_duration": 600.0,
+                            "filament_used": 1234.5,
+                            "info": {"current_layer": 10, "total_layer": 40}},
+        }
+        j = client.get("/api/print-control").json()
+        assert j["elapsed_s"] == 600.0
+        assert j["progress"] == 25.0
+        assert j["remaining_s"] == 1800.0
+        assert j["total_duration_s"] == 2400.0
+        assert j["current_layer"] == 10 and j["total_layer"] == 40
+        assert j["filament_used"] == 1234.5
+        assert isinstance(j["finish_at"], int) and j["finish_at"] > 0
+
+    def test_readback_has_no_estimate_when_idle(self, client, printer):
+        printer.status = {
+            "virtual_sdcard": {"progress": 0.25},
+            "print_stats": {"state": "standby", "print_duration": 600.0},
+        }
+        j = client.get("/api/print-control").json()
+        assert j["remaining_s"] is None and j["total_duration_s"] is None
+        assert j["finish_at"] is None
+
+    def test_slicer_estimate_drives_remaining(self, client, printer):
+        printer.status = {"virtual_sdcard": {"progress": 0.25},
+                          "print_stats": {"state": "printing", "print_duration": 600.0,
+                                          "filename": "a.gcode"}}
+        printer.meta = {"estimated_time": 4000.0, "layer_count": 643,
+                        "layer_height": 0.28, "first_layer_height": 0.2}
+        j = client.get("/api/print-control").json()
+        assert j["remaining_s"] == 3000.0
+        assert j["total_duration_s"] == 4000.0
+        assert j["total_layer"] == 643
+
+    def test_layer_comes_from_z_when_gcode_sends_none(self, client, printer):
+        printer.status = {"virtual_sdcard": {"progress": 0.25},
+                          "print_stats": {"state": "printing", "print_duration": 600.0,
+                                          "filename": "a.gcode"},
+                          "gcode_move": {"gcode_position": [0, 0, 5.0, 0]}}
+        printer.meta = {"estimated_time": 4000.0, "layer_count": 643,
+                        "layer_height": 0.28, "first_layer_height": 0.2}
+        j = client.get("/api/print-control").json()
+        assert j["current_layer"] == 18
+        assert j["total_layer"] == 643
+
+    def test_reported_layer_wins_over_z(self, client, printer):
+        printer.status = {"virtual_sdcard": {"progress": 0.25},
+                          "print_stats": {"state": "printing", "print_duration": 600.0,
+                                          "filename": "a.gcode",
+                                          "info": {"current_layer": 7, "total_layer": 40}},
+                          "gcode_move": {"gcode_position": [0, 0, 5.0, 0]}}
+        printer.meta = {"layer_count": 643, "layer_height": 0.28,
+                        "first_layer_height": 0.2}
+        j = client.get("/api/print-control").json()
+        assert j["current_layer"] == 7 and j["total_layer"] == 40
 
     def test_an_empty_status_gives_defaults(self, client, printer):
         printer.status = {}

@@ -10589,6 +10589,9 @@ createApp({
       speed_factor: 100, extrude_factor: 100, fan: 0, z_offset: 0, light: null, detection: null, enclosure: null,
       nozzle: {temp: null, target: null}, bed: {temp: null, target: null},
       progress: 0, message: "", state: "", filename: "",
+      elapsed_s: null, remaining_s: null, total_duration_s: null,
+      finish_at: null, current_layer: null, total_layer: null,
+      filament_used: null,
     });
 
     // Enhanced 2.0: PAXX Print Control Center / MultiACE 1.94 adapter
