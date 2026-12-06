@@ -899,7 +899,10 @@
       "adopt_go": "Devral",
       "mode_spoolman": "Spoolman",
       "mode_spoollink": "Spoolman + SpoolLink",
-      "add_pending": "Ekleme işlemi hâlâ sürüyor — tıklama yok sayıldı (yazıcı meşgul)"
+      "add_pending": "Ekleme işlemi hâlâ sürüyor — tıklama yok sayıldı (yazıcı meşgul)",
+      "loaded_title": "Yüklü Makaralar",
+      "loaded_hint": "Şu anda ACE yuvalarında ve besleyicilerde takılı olan makaralar",
+      "loaded_empty": "Henüz hiçbir yuvaya veya kafaya makara atanmadı."
     },
     "confirm": {
       "load_slot": "Kafa {head}, MMU {ace} / Yuva {slot} kaynağından yüklensin mi?",
@@ -1433,7 +1436,22 @@
       "status_ready": "Hazır",
       "status_error": "Hata",
       "status_shutdown": "Kapalı",
-      "status_startup": "Başlatılıyor"
+      "status_startup": "Başlatılıyor",
+      "system_title": "Sistem",
+      "system_hint": "Yazıcı ana bilgisayarının anlık yükü",
+      "cpu_load": "CPU yükü (1/5/15 dk)",
+      "memory": "Bellek",
+      "uptime": "Çalışma süresi",
+      "free": "boş",
+      "mcu_title": "Klipper / MCU",
+      "mcu_hint": "Bağlantı kalitesi ve baskı zamanlaması",
+      "mcu_version": "MCU sürümü",
+      "mcu_invalid": "Geçersiz bayt",
+      "mcu_retransmit": "Yeniden gönderim",
+      "mcu_stalls": "Zamanlama duraklaması",
+      "mcu_homed": "Sıfırlanan eksenler",
+      "bundle": "Destek paketi",
+      "bundle_hint": "Günlükler ve sistem anlık görüntüsü tek zip içinde"
     },
     "enhanced_motion": {
       "title": "Hareket Kontrolü",

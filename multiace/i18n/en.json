@@ -867,7 +867,10 @@
       "adopt_go": "Adopt",
       "mode_spoolman": "Spoolman",
       "mode_spoollink": "Spoolman + SpoolLink",
-      "add_pending": "Add still running - click ignored (printer busy)"
+      "add_pending": "Add still running - click ignored (printer busy)",
+      "loaded_title": "Loaded spools",
+      "loaded_hint": "What sits in the ACE slots and on the feeders right now",
+      "loaded_empty": "No spool is assigned to a slot or head yet."
     },
     "confirm": {
       "load_slot": "Load Head {head} from MMU {ace} / Slot {slot}?",
@@ -1340,7 +1343,22 @@
       "status_ready": "Ready",
       "status_error": "Error",
       "status_shutdown": "Shutdown",
-      "status_startup": "Starting"
+      "status_startup": "Starting",
+      "system_title": "System",
+      "system_hint": "Live load of the printer's host computer",
+      "cpu_load": "CPU load (1/5/15 min)",
+      "memory": "Memory",
+      "uptime": "Uptime",
+      "free": "free",
+      "mcu_title": "Klipper / MCU",
+      "mcu_hint": "Link quality and print timing",
+      "mcu_version": "MCU version",
+      "mcu_invalid": "Invalid bytes",
+      "mcu_retransmit": "Retransmits",
+      "mcu_stalls": "Timing stalls",
+      "mcu_homed": "Homed axes",
+      "bundle": "Support bundle",
+      "bundle_hint": "Logs and a system snapshot in one zip"
     },
     "enhanced_motion": {
       "title": "Motion Control",

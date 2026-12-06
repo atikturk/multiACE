@@ -2929,6 +2929,37 @@
           state.spoollink ? t('ui.spools.mode_spoollink') : t('ui.spools.mode_spoolman') }}</span>
       </h2>
       <p class="muted small">{{ t('ui.spools.hint') }}</p>
+
+      <!-- ENHANCED_2_SPOOL_CARDS_V1 -->
+      <div class="nt-spool-cards">
+        <div class="nt-spool-cards-head">
+          <h3>{{ t('ui.spools.loaded_title') }}</h3>
+          <p class="muted small">{{ t('ui.spools.loaded_hint') }}</p>
+        </div>
+        <p v-if="!loadedSpoolCards.length" class="muted small">
+          {{ t('ui.spools.loaded_empty') }}</p>
+        <div v-else class="nt-spool-card-grid">
+          <article v-for="card in loadedSpoolCards" :key="'spcard-'+card.key"
+                   class="nt-spool-card">
+            <span class="nt-spool-swatch"
+                  :style="{background: spoolSwatch(card.sp)}"></span>
+            <div class="nt-spool-card-body">
+              <strong>{{ card.title }}</strong>
+              <span class="nt-spool-where">{{ card.where }}</span>
+              <span class="muted small">{{ spoolDetails(card.sp) || '-' }}</span>
+              <span class="nt-spool-bar">
+                <i :style="{width: (card.pct == null ? 0 : card.pct) + '%',
+                             background: gaugeColor(card.pct)}"></i>
+              </span>
+              <span class="nt-spool-grams">
+                {{ spoolWeightLabel(card.sp) || '-' }}
+                <em v-if="card.pct != null">{{ card.pct }}%</em>
+              </span>
+              <span v-if="card.sp.sku" class="muted small">{{ card.sp.sku }}</span>
+            </div>
+          </article>
+        </div>
+      </div>
       <a id="enhanced-spoolman-manager-link" href="api/spoolman/manager"
          target="_blank" rel="noopener noreferrer"
          style="display:inline-flex;align-items:center;gap:6px;margin:0 0 13px 0;padding:7px 12px;
@@ -3831,10 +3862,64 @@ reboot</pre>
                   @click="loadDiagnostics">
             {{ t('ui.common.reload') }}
           </button>
+          <button type="button" :title="t('ui.diagnostics.bundle_hint')"
+                  @click="downloadDiagBundle">
+            {{ t('ui.diagnostics.bundle') }}
+          </button>
         </div>
       </header>
 
       <p v-if="diag.error" class="error">{{ diag.error }}</p>
+
+      <!-- ENHANCED_2_DIAGNOSTICS_HEALTH_V1 -->
+      <div class="ed-health">
+        <article v-if="diag.host" class="ed-health-card">
+          <h3>{{ t('ui.diagnostics.system_title') }}</h3>
+          <p class="muted small">{{ t('ui.diagnostics.system_hint') }}</p>
+          <dl class="ed-kv">
+            <template v-if="diag.host.load">
+              <dt>{{ t('ui.diagnostics.cpu_load') }}</dt>
+              <dd>{{ diag.host.load.map(n => Number(n).toFixed(2)).join(' / ') }}</dd>
+            </template>
+            <template v-if="diag.host.memory">
+              <dt>{{ t('ui.diagnostics.memory') }}</dt>
+              <dd>{{ diagBytes(diag.host.memory.used) }} /
+                  {{ diagBytes(diag.host.memory.total) }}</dd>
+            </template>
+            <dt>{{ t('ui.diagnostics.uptime') }}</dt>
+            <dd>{{ diagUptime(diag.host.uptime_s) }}</dd>
+          </dl>
+          <div v-for="disk in diag.host.disks" :key="disk.mount" class="ed-disk">
+            <span>{{ disk.mount }}</span>
+            <span class="ed-bar"><i :style="{width: diagUsedPct(disk) + '%'}"></i></span>
+            <span class="muted small">{{ diagBytes(disk.free) }}
+              {{ t('ui.diagnostics.free') }}</span>
+          </div>
+        </article>
+
+        <article v-if="diag.mcu && diag.mcu.version" class="ed-health-card">
+          <h3>{{ t('ui.diagnostics.mcu_title') }}</h3>
+          <p class="muted small">{{ t('ui.diagnostics.mcu_hint') }}</p>
+          <dl class="ed-kv">
+            <dt>{{ t('ui.diagnostics.mcu_version') }}</dt>
+            <dd>{{ diag.mcu.version }}</dd>
+            <dt>{{ t('ui.diagnostics.mcu_invalid') }}</dt>
+            <dd :class="{bad: diag.mcu.bytes_invalid > 0}">
+              {{ diag.mcu.bytes_invalid }}</dd>
+            <dt>{{ t('ui.diagnostics.mcu_retransmit') }}</dt>
+            <dd>{{ diag.mcu.bytes_retransmit }}</dd>
+            <dt>{{ t('ui.diagnostics.mcu_stalls') }}</dt>
+            <dd :class="{bad: diag.mcu.stalls > 0}">{{ diag.mcu.stalls }}</dd>
+            <dt>{{ t('ui.diagnostics.mcu_homed') }}</dt>
+            <dd>{{ diag.mcu.homed_axes || '-' }}</dd>
+          </dl>
+        </article>
+      </div>
+
+      <ul v-if="diag.warnings.length" class="ed-warnings">
+        <li v-for="(warning, wi) in diag.warnings" :key="'warn-'+wi">
+          {{ warning }}</li>
+      </ul>
 
       <div class="ed-services">
         <article v-for="service in diag.services"

@@ -23,6 +23,7 @@ import ast
 import hashlib
 import html
 import asyncio
+import io
 import json
 import logging
 import math
@@ -33,6 +34,7 @@ import sys
 import time
 import urllib.parse
 import uuid
+import zipfile
 from collections import deque
 from pathlib import Path
 from typing import Any, Optional
@@ -1281,6 +1283,74 @@ def _diag_ace_snapshot(items: Any, demo: bool = False) -> list[dict]:
     return result
 
 
+def _diag_host() -> dict:
+    """Host health straight from the OS: no Moonraker round trip, no shell."""
+    out: dict = {"load": None, "memory": None, "uptime_s": None, "disks": []}
+    try:
+        with open("/proc/loadavg", encoding="ascii") as fh:
+            parts = fh.read().split()
+        out["load"] = [float(parts[0]), float(parts[1]), float(parts[2])]
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        mem: dict = {}
+        with open("/proc/meminfo", encoding="ascii") as fh:
+            for line in fh:
+                key, _, rest = line.partition(":")
+                fields = rest.split()
+                if fields:
+                    mem[key] = int(fields[0]) * 1024
+        total, avail = mem.get("MemTotal"), mem.get("MemAvailable")
+        if total and avail is not None:
+            out["memory"] = {"total": total, "available": avail,
+                             "used": max(0, total - avail)}
+    except (OSError, ValueError):
+        pass
+    try:
+        with open("/proc/uptime", encoding="ascii") as fh:
+            out["uptime_s"] = round(float(fh.read().split()[0]), 1)
+    except (OSError, ValueError, IndexError):
+        pass
+    for mount in ("/", "/oem", "/userdata"):
+        try:
+            st = os.statvfs(mount)
+        except OSError:
+            continue
+        out["disks"].append({
+            "mount": mount,
+            "total": st.f_blocks * st.f_frsize,
+            "free": st.f_bavail * st.f_frsize,
+        })
+    return out
+
+
+def _diag_mcu(status: dict) -> dict:
+    """MCU link health: the numbers that show a struggling serial/CAN link."""
+    mcu = status.get("mcu") or {}
+    stats = mcu.get("last_stats") or {}
+    toolhead = status.get("toolhead") or {}
+
+    def num(key):
+        try:
+            return float(stats.get(key) or 0)
+        except (TypeError, ValueError):
+            return None
+
+    def count(key):
+        value = num(key)
+        return int(value) if value is not None else 0
+
+    return {
+        "version": str(mcu.get("mcu_version") or "")[:40],
+        "awake": num("mcu_awake"),
+        "bytes_invalid": count("bytes_invalid"),
+        "bytes_retransmit": count("bytes_retransmit"),
+        "srtt": num("srtt"),
+        "stalls": int(toolhead.get("stalls") or 0),
+        "homed_axes": str(toolhead.get("homed_axes") or ""),
+    }
+
+
 @app.get("/api/enhanced/diagnostics")
 async def enhanced_diagnostics(request: Request) -> dict:
     if MOCK_MODE:
@@ -1297,11 +1367,23 @@ async def enhanced_diagnostics(request: Request) -> dict:
                 {"id": key, "name": filename, "available": True}
                 for key, filename in _DIAG_LOG_FILES.items()
             ],
+            "host": {"load": [0.4, 0.5, 0.6], "uptime_s": 3600.0,
+                     "memory": {"total": 512 * 1024**2,
+                                "used": 180 * 1024**2,
+                                "available": 332 * 1024**2},
+                     "disks": [{"mount": "/", "total": 8 * 1024**3,
+                                "free": 3 * 1024**3}]},
+            "mcu": {"version": "demo", "awake": 0.02, "bytes_invalid": 0,
+                    "bytes_retransmit": 2, "srtt": 0.0, "stalls": 0,
+                    "homed_axes": "xyz"},
+            "warnings": [],
         }
 
     services = [{"id": "web", "state": "online"}]
     aces = []
     aces_available = False
+    mcu = {}
+    warnings = []
 
     try:
         result = await _mr_get("/server/info")
@@ -1323,6 +1405,14 @@ async def enhanced_diagnostics(request: Request) -> dict:
             except Exception:
                 # Unavailable is different from "zero ACEs configured".
                 pass
+            try:
+                objects = await _mr_get(
+                    "/printer/objects/query?mcu&toolhead")
+                mcu = _diag_mcu(
+                    (objects.get("result") or {}).get("status") or {})
+            except Exception:
+                mcu = {}
+        warnings = [str(w) for w in (info.get("warnings") or [])][:10]
     except Exception:
         services.extend([
             {"id": "moonraker", "state": "offline"},
@@ -1370,6 +1460,9 @@ async def enhanced_diagnostics(request: Request) -> dict:
         "aces": aces,
         "aces_available": aces_available,
         "sources": sources,
+        "host": _diag_host(),
+        "mcu": mcu,
+        "warnings": warnings,
     }
 
 
@@ -1447,6 +1540,33 @@ async def enhanced_diagnostic_download(
         media_type="text/plain; charset=utf-8",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.get("/api/enhanced/diagnostics/bundle")
+async def enhanced_diagnostic_bundle(request: Request):
+    """Log tails plus a JSON snapshot in one zip, for handing to support."""
+    snapshot = await enhanced_diagnostics(request)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("snapshot.json",
+                        json.dumps(snapshot, indent=2, ensure_ascii=False))
+        for key, filename in _DIAG_LOG_FILES.items():
+            try:
+                path = _diag_path(key)
+                if path.is_file():
+                    bundle.writestr(filename, _diag_tail(path, _DIAG_TAIL_LIMIT))
+            except (OSError, HTTPException):
+                continue
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition":
+                f'attachment; filename="multiace-support-{stamp}.zip"',
             "Cache-Control": "no-store",
         },
     )

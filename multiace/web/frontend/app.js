@@ -2638,6 +2638,36 @@ createApp({
       return Math.max(0, Math.min(100,
         Math.round(remaining * 100 / initial)));
     }
+    // ENHANCED_2_SPOOL_CARDS_V1
+    function spoolSwatch(sp) {
+      const c = String((sp && sp.color) || "").replace("#", "");
+      return /^[0-9a-f]{6}$/i.test(c) ? `#${c}` : "transparent";
+    }
+    // What is physically loaded right now, from the slot/head bindings -
+    // not the catalogue of defined spools.
+    const loadedSpoolCards = computed(() => {
+      const binding = state.spool_binding || {};
+      const spools = state.spools || {};
+      const cards = [];
+      for (const [key, id] of Object.entries(binding)) {
+        const sp = spools[id];
+        if (!sp) continue;
+        let where = "";
+        if (key.startsWith("h")) {
+          const head = Number(key.slice(1));
+          const th = (state.toolheads || []).find(x => x.idx === head) || {};
+          where = `T${dispIdx(head)} · ` +
+            t(th.manual ? "ui.dashboard.manual" : "ui.dashboard.feeder");
+        } else {
+          const [ace, slot] = key.split("_").map(Number);
+          where = `MMU ${dispIdx(ace)} / ${dispIdx(slot)}`;
+        }
+        cards.push({ key, sp, where, title: spoolTitle(sp), pct: spoolPct(sp) });
+      }
+      return cards.sort((a, b) =>
+        (a.key.startsWith("h") ? 1 : 0) - (b.key.startsWith("h") ? 1 : 0)
+        || a.key.localeCompare(b.key, undefined, { numeric: true }));
+    });
     // New design: per-head settings (ACE, feeder/manual, BG) fold away
     // behind a gear button on the toolhead card. View state only.
     const thSettingsOpen = reactive({});
@@ -11626,6 +11656,7 @@ createApp({
       busy:false, logsBusy:false, error:"", logsError:"",
       mock:false, services:[], sources:[],
       aces:[], acesAvailable:false,
+      host:null, mcu:null, warnings:[],
       source:"web", level:"all", query:"", total:0, lines:[]
     });
 
@@ -11682,6 +11713,9 @@ createApp({
         diag.services = Array.isArray(body.services) ? body.services : [];
         diag.aces = Array.isArray(body.aces) ? body.aces : [];
         diag.acesAvailable = body.aces_available === true;
+        diag.host = body.host && typeof body.host === "object" ? body.host : null;
+        diag.mcu = body.mcu && typeof body.mcu === "object" ? body.mcu : null;
+        diag.warnings = Array.isArray(body.warnings) ? body.warnings : [];
         diag.sources = Array.isArray(body.sources) ? body.sources : [];
         if (!diag.sources.some(s => s.id === diag.source))
           diag.source = diag.sources[0]?.id || "web";
@@ -11766,6 +11800,39 @@ createApp({
       const m = Math.round(sec / 60);
       return m < 60 ? `${m} min`
                     : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
+    }
+    // ENHANCED_2_DIAGNOSTICS_HEALTH_V1
+    function diagBytes(value) {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n < 0) return "-";
+      const units = ["B", "kB", "MB", "GB", "TB"];
+      let x = n, i = 0;
+      while (x >= 1024 && i < units.length - 1) { x /= 1024; i += 1; }
+      return `${x >= 10 || i === 0 ? Math.round(x) : x.toFixed(1)} ${units[i]}`;
+    }
+    function diagUptime(sec) {
+      const s = Number(sec);
+      if (!Number.isFinite(s) || s <= 0) return "-";
+      const d = Math.floor(s / 86400);
+      const h = Math.floor((s % 86400) / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      if (d) return `${d}d ${h}h`;
+      if (h) return `${h}h ${m}min`;
+      return `${m}min`;
+    }
+    function diagUsedPct(disk) {
+      const total = Number(disk && disk.total);
+      const free = Number(disk && disk.free);
+      if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(free)) return 0;
+      return Math.min(100, Math.max(0, Math.round((1 - free / total) * 100)));
+    }
+    function downloadDiagBundle() {
+      const link = document.createElement("a");
+      link.href = `${API}/enhanced/diagnostics/bundle`;
+      link.rel = "noopener";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
     }
     // Reprint: start the file exactly as it already sits on the printer, with
     // no preflight and no rewrite. The swaps baked in from its first run
@@ -12254,6 +12321,7 @@ createApp({
       spoolList, spoolForSlot, spoolForHead, spoolSlotLabel, spoolWeightLabel, spoolTitle,
       spoolAdd, spoolSave, spoolEdit, spoolEditCancel, spoolEditId, spoolAddBusy,
       spoolUnassign, spoolDelete, spoolDetails,
+      loadedSpoolCards, spoolSwatch,
       spoolSlotOptions, spoolSlotKey, spoolMoveLocked, spoolAssignTo, spoolPickerOptions,
       smRowTaken, smRowWhere, spoolWeightDialog, spoolSort, spoolNewTitle,
       tagWrite,      tagWriteFormat, tagWriteUidSku, setTagWrite, slotOccupied,
@@ -12307,6 +12375,7 @@ createApp({
       debugState, debugEnable, debugDisable,
       diag, diagLevels, diagDownloadUrl, diagCanDownload,
       diagServiceName, diagStateName, loadDiagLogs, loadDiagnostics,
+      diagBytes, diagUptime, diagUsedPct, downloadDiagBundle,
       navItems, topItems, subItems, topActive, openNav,
       cams, camList, camSecond, setCamSecond, camVisible, controlShown,
       MMU_CAM, mmuTileEl, setMmuEl, mmuTileTaken,
