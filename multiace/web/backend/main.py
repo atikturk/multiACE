@@ -3354,12 +3354,12 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
     except (TypeError, ValueError, IndexError):
         z = None
 
-    def _layer(value):
+    def _layer(value, zero_ok=False):
         try:
             n = int(value)
         except (TypeError, ValueError):
             return None
-        return n if n > 0 else None
+        return n if (n > 0 or (zero_ok and n == 0)) else None
 
     # The start gcode (heat, home, mesh, purge) runs before the first layer
     # and the slicer's estimate does not cover it, so the planned duration is
@@ -3369,9 +3369,11 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
     if prep_s is not None and elapsed_s is not None and elapsed_s < prep_s:
         prep_s = None  # the same file printed again
     if prep_s is None and elapsed_s is not None and state in ("printing", "paused"):
-        on_first_layer = (_layer(info.get("current_layer")) == 1
-                          or (z is not None and first_height > 0
-                              and 0 < z <= first_height + 0.15))
+        if info.get("current_layer") is not None:
+            on_first_layer = _layer(info.get("current_layer")) == 1
+        else:
+            on_first_layer = (z is not None and first_height > 0
+                              and 0 < z <= first_height + 0.15)
         if on_first_layer:
             prep_s = elapsed_s
             if len(_PRINT_PREP) > 50:
@@ -3398,7 +3400,7 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
         remaining_s = 0.0
         total_duration_s = elapsed_s
 
-    current_layer = _layer(info.get("current_layer"))
+    current_layer = _layer(info.get("current_layer"), zero_ok=True)
     total_layer = _layer(info.get("total_layer"))
     layer_count = _layer(meta.get("layer_count"))
     if total_layer is None:

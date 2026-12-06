@@ -710,6 +710,20 @@ class TestState:
         assert j["total_duration_s"] == 600.0
         assert j["remaining_s"] == 588.0
 
+    def test_zero_layer_is_reported_not_estimated(self, client, printer):
+        # Moonraker keeps current_layer at 0 through the start gcode; that is
+        # the truth (nothing printed yet), not a missing value.
+        printer.status = {"virtual_sdcard": {"progress": 0.042},
+                          "print_stats": {"state": "printing", "print_duration": 0.0,
+                                          "filename": "a.gcode",
+                                          "info": {"current_layer": 0, "total_layer": 68}},
+                          "gcode_move": {"gcode_position": [0, 0, 0.2, 0]}}
+        printer.meta = {"layer_count": 68, "layer_height": 0.28,
+                        "first_layer_height": 0.2, "estimated_time": 115.0}
+        j = client.get("/api/print-control").json()
+        assert j["current_layer"] == 0
+        assert j["total_layer"] == 68
+
     def test_reported_layer_wins_over_z(self, client, printer):
         printer.status = {"virtual_sdcard": {"progress": 0.25},
                           "print_stats": {"state": "printing", "print_duration": 600.0,
