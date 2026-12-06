@@ -1470,19 +1470,21 @@ async def enhanced_diagnostics(request: Request) -> dict:
 async def enhanced_temperature_history(limit: int = 600):
     """Temperature history for the control card's graph.
 
-    Moonraker keeps the series in memory (temperature_store), so the graph
-    has data from before the page was opened. Long series are thinned; the
-    frontend scales the x axis by the returned step."""
+    Heaters and sensors come from Moonraker's temperature_store, which
+    keeps twenty minutes in memory. Driver temperatures are not in that
+    store, so they come from our own ring buffer. Every series carries the
+    timestamp of its first sample and its interval, because the two
+    sources are sampled at different rates."""
     try:
         data = await _mr_get("/server/temperature_store")
-    except Exception as exc:  # Moonraker down: the graph simply stays empty
+    except Exception as exc:
         raise HTTPException(502, f"moonraker: {exc}")
     store = data.get("result") or {}
     if not isinstance(store, dict):
         raise HTTPException(502, "no temperature_store")
     limit = max(60, min(2000, int(limit)))
-    wanted = ["heater_bed", CAVITY_SENSOR] + list(_EXTRUDERS) \
-        + list(_STEPPER_TEMP_OBJECTS)
+    now = time.time()
+    wanted = ["heater_bed", CAVITY_SENSOR] + list(_EXTRUDERS)
     series = {}
     for name in wanted:
         rec = store.get(name)
@@ -1498,9 +1500,79 @@ async def enhanced_temperature_history(limit: int = 600):
         series[name] = {
             "temperatures": [round(v, 1) for v in temps[::step]],
             "targets": [round(v, 1) for v in targets[::step]],
-            "step": step,
+            "interval_s": 1.0 * step,
+            "t0": now - (len(temps) - 1),
         }
-    return {"ok": True, "interval_s": 1.0, "series": series}
+    for name, buf in _STEPPER_HISTORY.items():
+        if len(buf) < 2:
+            continue
+        series[name] = {
+            "temperatures": buf[-_STEPPER_HISTORY_MAX:],
+            "targets": [],
+            "interval_s": _STEPPER_SAMPLE_S,
+            "t0": now - (len(buf) - 1) * _STEPPER_SAMPLE_S,
+        }
+    return {"ok": True, "series": series}
+
+
+# --- G-code viewer --------------------------------------------------------
+def _gcode_rel_path(path: str) -> str:
+    parts = [x for x in (path or "").replace("\\", "/").split("/") if x]
+    if not parts or any(x in (".", "..") for x in parts):
+        raise HTTPException(400, "bad path")
+    return "/".join(parts)
+
+
+@app.get("/api/gcode/files")
+async def gcode_files(limit: int = 400) -> dict:
+    """G-code files in the gcodes root, newest first."""
+    try:
+        data = await _mr_get("/server/files/list?root=gcodes")
+    except Exception as exc:
+        raise HTTPException(502, f"moonraker: {exc}")
+    files = []
+    for item in data.get("result") or []:
+        path = str(item.get("path") or "")
+        if not path.lower().endswith((".gcode", ".gco", ".g")):
+            continue
+        files.append({"path": path, "size": item.get("size"),
+                      "modified": item.get("modified")})
+    files.sort(key=lambda f: f.get("modified") or 0, reverse=True)
+    return {"ok": True, "files": files[:max(1, min(2000, int(limit)))]}
+
+
+@app.get("/api/gcode/download")
+async def gcode_download(path: str):
+    """Stream one g-code file through to the browser.
+
+    The viewer parses in a worker on the client, so it needs the bytes,
+    not a server-side interpretation of them."""
+    from fastapi.responses import StreamingResponse
+
+    rel = _gcode_rel_path(path)
+    url = (f"{MOONRAKER_URL}/server/files/gcodes/"
+           + urllib.parse.quote(rel, safe="/"))
+    client = httpx.AsyncClient(timeout=120.0)
+    try:
+        req = client.build_request("GET", url)
+        resp = await client.send(req, stream=True)
+    except Exception as exc:
+        await client.aclose()
+        raise HTTPException(502, f"moonraker: {exc}")
+    if resp.status_code != 200:
+        await resp.aclose()
+        await client.aclose()
+        raise HTTPException(404, "file not found")
+
+    async def _pump():
+        try:
+            async for chunk in resp.aiter_bytes():
+                yield chunk
+        finally:
+            await resp.aclose()
+            await client.aclose()
+
+    return StreamingResponse(_pump(), media_type="application/octet-stream")
 
 
 @app.get("/api/enhanced/diagnostics/logs")
@@ -3390,6 +3462,51 @@ def _stepper_axis(obj: str) -> str:
     """"tmc2240 stepper_x" -> "X"."""
     return obj.rsplit("_", 1)[-1].upper()
 
+# TMC families with a temperature sensor on the die. Klipper sends a
+# "temperature" key for every TMC object, but a tmc2209 always sends null,
+# so the key alone cannot tell a sensor from a missing one.
+_TEMP_CAPABLE_TMC = ("tmc2130", "tmc2160", "tmc2240", "tmc2660", "tmc5160")
+
+def _stepper_has_sensor(obj: str) -> bool:
+    return obj.split(" ", 1)[0].lower() in _TEMP_CAPABLE_TMC
+
+def _stepper_reports_temperature(obj: str, reading) -> bool:
+    if not isinstance(reading, dict) or "temperature" not in reading:
+        return False
+    # A driver that reported a real value keeps its tile even if the family
+    # is not on the list (a newer board, an older Klipper).
+    return _stepper_has_sensor(obj) or reading.get("temperature") is not None
+
+# Moonraker's temperature_store holds heaters and sensors only, so the driver
+# temperatures get a ring buffer of their own: one small query every few
+# seconds, twenty minutes deep.
+_STEPPER_SAMPLE_S = 5.0
+_STEPPER_HISTORY_MAX = 240
+_STEPPER_HISTORY: dict[str, list] = {}
+
+async def _stepper_temp_sampler() -> None:
+    while True:
+        # The first sample waits a beat: this service starts before Klipper
+        # has finished booting, and nothing needs the buffer that early.
+        await asyncio.sleep(_STEPPER_SAMPLE_S)
+        try:
+            objs = [o for o in await _stepper_temp_objects() if _stepper_has_sensor(o)]
+            if objs:
+                data = await _mr_get(
+                    "/printer/objects/query?"
+                    + "&".join(o.replace(" ", "%20") for o in objs))
+                status = (data.get("result") or {}).get("status") or {}
+                for obj in objs:
+                    reading = status.get(obj) or {}
+                    temp = reading.get("temperature")
+                    if not isinstance(temp, (int, float)):
+                        temp = None
+                    buf = _STEPPER_HISTORY.setdefault(obj, [])
+                    buf.append(temp)
+                    del buf[:-_STEPPER_HISTORY_MAX]
+        except Exception:
+            pass
+
 async def _print_status() -> dict:
     """Raw Moonraker status for the Control tab. A query of its own, so the
     shared state poll does not grow for a tab most people have closed.
@@ -3651,7 +3768,7 @@ def _print_control_state(status: dict, meta: dict | None = None) -> dict:
         # Klipper only reports a driver temperature while the motor is
         # energised; the tile stays, showing a dash, as Mainsail does. A
         # driver without the field at all (tmc2209) has no sensor.
-        if not isinstance(reading, dict) or "temperature" not in reading:
+        if not _stepper_reports_temperature(obj, reading):
             continue
         axis = _stepper_axis(obj)
         temp_items.append({
@@ -8632,6 +8749,7 @@ async def _start_log_listener() -> None:
     asyncio.create_task(_spoolman_periodic_push())
     asyncio.create_task(_spoolman_startup_push())
     asyncio.create_task(_spoolman_tag_sweep_loop())
+    asyncio.create_task(_stepper_temp_sampler())
 
 @app.post("/api/debug/simulate")
 async def debug_simulate(payload: dict) -> dict:

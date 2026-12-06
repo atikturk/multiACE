@@ -376,7 +376,7 @@
     <button class="inbox-dismiss" @click="dismissInbox"
             :title="t('ui.inbox.dismiss')">&times;</button>
   </div>
-  <main v-if="!panelMode" :class="{'main-control-wide': tab === 'control'}">
+  <main v-if="!panelMode" :class="{'main-control-wide': tab === 'control' || tab === 'gcode'}">
     <section v-if="tab==='dashboard' && state.mode === 'normal'" class="normal-mode-hint">
       <h3>{{ t('ui.dashboard.normal_mode_title') }}</h3>
       <p>{{ t('ui.dashboard.normal_mode_msg') }}</p>
@@ -1060,6 +1060,77 @@
         <pre v-if="macroLog" class="macro-log">{{ macroLog }}</pre>
       </transition>
     </section>
+    <!-- G-code viewer: the files on the printer, parsed in the browser. -->
+    <section v-show="tab === 'gcode'" class="gcode-page">
+      <aside class="gcode-files">
+        <div class="gcode-files-head">
+          <h2>{{ t('ui.gcode.files') }}</h2>
+          <button class="gcode-icon-btn" @click="loadGcodeFiles()"
+                  :disabled="gcodeTab.loadingFiles"
+                  :title="t('ui.gcode.refresh')">⟳</button>
+        </div>
+        <p v-if="gcodeTab.filesError" class="error small">{{ gcodeTab.filesError }}</p>
+        <p v-else-if="!gcodeTab.files.length && !gcodeTab.loadingFiles"
+           class="muted small">{{ t('ui.gcode.no_files') }}</p>
+        <ul class="gcode-file-list">
+          <li v-for="f in gcodeTab.files" :key="f.path">
+            <button :class="{active: gcodeTab.path === f.path}"
+                    :title="f.path" @click="openGcode(f.path)">
+              <span class="gcode-file-name">{{ f.path }}</span>
+              <span class="gcode-file-meta">{{ gcodeFileSize(f.size) }}</span>
+            </button>
+          </li>
+        </ul>
+      </aside>
+
+      <div class="gcode-view">
+        <div class="gcode-toolbar">
+          <span class="gcode-title" :title="gcodeTab.path">{{ gcodeTab.path || t('ui.gcode.title') }}</span>
+          <select class="gcode-select" :value="gcodeTab.viewType"
+                  :disabled="!gcodeTab.layers"
+                  @change="gcodeSetView($event.target.value)">
+            <option v-for="v in gcodeViewOptions" :key="v.key" :value="v.key">{{ v.label }}</option>
+          </select>
+          <button class="gcode-btn" @click="gcodePreset('iso')">{{ t('ui.gpreview.view_iso') }}</button>
+          <button class="gcode-btn" @click="gcodePreset('top')">{{ t('ui.gpreview.view_top') }}</button>
+          <button class="gcode-btn" @click="gcodePreset('front')">{{ t('ui.gpreview.view_front') }}</button>
+          <label class="gcode-toggle">
+            <input type="checkbox" :checked="gcodeTab.showTravel"
+                   @change="gcodeSetToggle('showTravel', $event.target.checked)">
+            {{ t('ui.gpreview.show_travel') }}
+          </label>
+          <label class="gcode-toggle">
+            <input type="checkbox" :checked="gcodeTab.showPlate"
+                   @change="gcodeSetToggle('showPlate', $event.target.checked)">
+            {{ t('ui.gcode.plate') }}
+          </label>
+        </div>
+
+        <div class="gcode-stage">
+          <canvas ref="gcodeCanvas" class="gcode-canvas"></canvas>
+          <p v-if="gcodeTab.busy" class="gcode-overlay">
+            {{ t('ui.gpreview.parsing') }} {{ gcodeTab.progress }}%</p>
+          <p v-else-if="gcodeTab.error" class="gcode-overlay error">{{ gcodeTab.error }}</p>
+          <p v-else-if="!gcodeTab.path" class="gcode-overlay muted">{{ t('ui.gcode.hint') }}</p>
+          <div v-if="gcodeTab.layers" class="gcode-layers">
+            <div class="gcode-layer-label">
+              {{ t('ui.gcode.layers') }} {{ gcodeTab.layerLo + 1 }}–{{ gcodeTab.layerHi + 1 }}
+              / {{ gcodeTab.layers }}
+            </div>
+            <input type="range" min="0" :max="Math.max(0, gcodeTab.layers - 1)"
+                   :value="gcodeTab.layerLo"
+                   @input="gcodeSetLayer('lo', $event.target.value)">
+            <input type="range" min="0" :max="Math.max(0, gcodeTab.layers - 1)"
+                   :value="gcodeTab.layerHi"
+                   @input="gcodeSetLayer('hi', $event.target.value)">
+          </div>
+          <div v-if="gcodeTab.segments" class="gcode-stats">
+            {{ gcodeTab.segments }} {{ t('ui.gcode.segments') }}
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section v-show='tab === `calibration`' class='calibration-page'>
       <div class='calibration-heading'>
         <div>

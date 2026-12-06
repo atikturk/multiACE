@@ -86,7 +86,8 @@
       "settings": "Ayarlar",
       "devices": "Cihazlar",
       "diagnostics": "Tanılama ve Günlükler",
-      "enhanced_macros": "Makrolar"
+      "enhanced_macros": "Makrolar",
+      "gcode": "G-Kod"
     },
     "common": {
       "active": "aktif",
@@ -1819,6 +1820,21 @@
       "driver_sensor": "Motor sürücü sensörü",
       "chart_title": "Sıcaklık geçmişi",
       "chart_empty": "Sıcaklık verisi bekleniyor…"
+    },
+    "gcode": {
+      "title": "G-code görüntüleyici",
+      "files": "Dosyalar",
+      "refresh": "Listeyi yenile",
+      "no_files": "Yazıcıda g-code dosyası yok.",
+      "hint": "Soldan bir dosya seçin; önizleme tarayıcıda oluşturulur.",
+      "layers": "Katman",
+      "plate": "Tabla",
+      "segments": "segment",
+      "view_feature": "Özellik türü",
+      "view_filament": "Filament",
+      "view_speed": "Hız",
+      "view_width": "Genişlik",
+      "view_height": "Yükseklik"
     }
   },
   "msg": {

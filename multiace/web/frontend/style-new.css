@@ -3515,11 +3515,6 @@ html[data-theme="new"] .nt-picker > h3 .eject-lock-btn + .rfid-btn { margin-left
     max-height: 21vh;
   }
 
-  /* Nine tiles in a 600px column would stack five rows high. */
-  html[data-theme="new"] .temperature-grid {
-    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
-  }
-
   main.main-control-wide .control-print .pc-row {
     margin: .3rem 0;
   }
@@ -3536,4 +3531,237 @@ html[data-theme="new"] .nt-picker > h3 .eject-lock-btn + .rfid-btn { margin-left
   html[data-theme="new"] .temperature-chart-canvas {
     height: 130px;
   }
+}
+
+/* The driver tiles sit on their own row under the heaters, two across.
+   A twelve-column grid expresses that without a second container: a
+   heater takes two columns, a driver six, so two drivers fill one row. */
+html[data-theme="new"] .temperature-grid {
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+}
+
+html[data-theme="new"] .temperature-grid > .temperature-card {
+  grid-column: span 2;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* A missing translation shows the raw key, which is one long token; keep
+   it inside its tile instead of bleeding over the neighbour. */
+html[data-theme="new"] .temperature-grid > .temperature-card .temperature-card-head > strong,
+html[data-theme="new"] .temperature-grid > .temperature-card .temperature-readonly > small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html[data-theme="new"] .temperature-grid > .temperature-kind-stepper {
+  grid-column: span 6;
+}
+
+@media (max-width: 700px) {
+  html[data-theme="new"] .temperature-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  html[data-theme="new"] .temperature-grid > .temperature-card,
+  html[data-theme="new"] .temperature-grid > .temperature-kind-stepper {
+    grid-column: auto;
+  }
+}
+
+/* ENHANCED_2_GCODE_VIEWER_V1 */
+.gcode-page {
+  display: flex;
+  gap: 12px;
+  align-items: stretch;
+  min-height: calc(100vh - 190px);
+  padding-top: 6px;
+}
+
+.gcode-files {
+  flex: 0 0 300px;
+  width: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 10px;
+  border: 1px solid rgba(128, 128, 128, .28);
+  border-radius: 10px;
+  background: rgba(128, 128, 128, .04);
+}
+
+.gcode-files-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gcode-files-head h2 {
+  margin: 0;
+  font-size: .8rem;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  opacity: .85;
+}
+
+.gcode-icon-btn {
+  width: 26px;
+  height: 26px;
+  border: 1px solid rgba(128, 128, 128, .35);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.gcode-file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gcode-file-list button {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: .78rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.gcode-file-list button:hover { background: rgba(128, 128, 128, .12); }
+
+.gcode-file-list button.active {
+  border-color: #4fd0c0;
+  background: rgba(79, 208, 192, .12);
+}
+
+.gcode-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gcode-file-meta {
+  flex: 0 0 auto;
+  font-size: .7rem;
+  opacity: .6;
+}
+
+.gcode-view {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gcode-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gcode-title {
+  flex: 1 1 200px;
+  min-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: .8rem;
+  opacity: .9;
+}
+
+.gcode-select,
+.gcode-btn {
+  padding: 4px 8px;
+  border: 1px solid rgba(128, 128, 128, .35);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: .74rem;
+  cursor: pointer;
+}
+
+.gcode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: .72rem;
+  opacity: .9;
+}
+
+.gcode-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 320px;
+  border: 1px solid rgba(128, 128, 128, .28);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0c1114;
+}
+
+.gcode-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  /* style.css caps every canvas at 1024px for the webcam tiles. */
+  max-width: none;
+}
+
+.gcode-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 16px;
+  font-size: .85rem;
+  text-align: center;
+}
+
+.gcode-layers {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(10, 15, 18, .72);
+  font-size: .72rem;
+}
+
+.gcode-layers input[type="range"] { flex: 1 1 auto; min-width: 60px; }
+
+.gcode-layer-label {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  opacity: .9;
+}
+
+.gcode-stats {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  font-size: .68rem;
+  opacity: .6;
 }

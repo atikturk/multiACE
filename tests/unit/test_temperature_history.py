@@ -81,6 +81,17 @@ class TestStepperTiles:
         assert len(steppers) == 1
         assert steppers[0]["temperature"] is None
 
+    def test_a_sensorless_driver_is_dropped_even_with_the_key(self, main):
+        # Klipper sends "temperature": null for a tmc2209 too; the family,
+        # not the key, decides whether there is a sensor behind it.
+        main._STEPPER_TEMP_OBJECTS.extend(["tmc2209 stepper_z",
+                                           "tmc2240 stepper_x"])
+        status = {"tmc2209 stepper_z": {"temperature": None},
+                  "tmc2240 stepper_x": {"temperature": None}}
+        steppers = [i for i in main._print_control_state(status)["temperatures"]
+                    if i["kind"] == "stepper"]
+        assert [i["axis"] for i in steppers] == ["X"]
+
     def test_a_driver_without_the_field_has_no_tile(self, main):
         # tmc2209 has no temperature sensor, so Klipper never sends the key.
         main._STEPPER_TEMP_OBJECTS.extend(["tmc2209 stepper_z"])
@@ -107,7 +118,9 @@ class TestHistory:
         assert j["ok"] is True
         bed = j["series"]["heater_bed"]
         assert len(bed["temperatures"]) <= 300
-        assert bed["step"] >= 2
+        # Thinning widens the interval instead of dropping the time axis.
+        assert bed["interval_s"] >= 2
+        assert bed["t0"] > 0
         assert len(bed["targets"]) == len(bed["temperatures"])
         cavity = j["series"]["temperature_sensor cavity"]["temperatures"]
         assert len(cavity) <= 300 and set(cavity) == {26.5}
@@ -116,10 +129,17 @@ class TestHistory:
         j = client.get("/api/enhanced/temperatures/history?limit=1").json()
         assert 60 <= len(j["series"]["heater_bed"]["temperatures"]) <= 61
 
-    def test_steppers_join_when_discovered(self, client, main):
+    def test_steppers_come_from_our_buffer(self, client, main):
+        # Moonraker's store has no driver entries, so the ring buffer is
+        # the only source; it is empty here, so the series stays out.
         main._STEPPER_TEMP_OBJECTS.extend(["tmc2240 stepper_x"])
         j = client.get("/api/enhanced/temperatures/history").json()
-        assert "tmc2240 stepper_x" not in j["series"]  # not in the store
+        assert "tmc2240 stepper_x" not in j["series"]
+        main._STEPPER_HISTORY["tmc2240 stepper_x"] = [41.0, 41.5, None, 42.0]
+        j = client.get("/api/enhanced/temperatures/history").json()
+        rec = j["series"]["tmc2240 stepper_x"]
+        assert rec["temperatures"] == [41.0, 41.5, None, 42.0]
+        assert rec["interval_s"] == main._STEPPER_SAMPLE_S
 
     def test_moonraker_down_is_reported(self, main, monkeypatch):
         async def boom(path):

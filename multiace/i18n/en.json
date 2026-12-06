@@ -85,7 +85,8 @@
       "settings": "Settings",
       "devices": "Devices",
       "diagnostics": "Diagnostics & Logs",
-      "enhanced_macros": "Macros"
+      "enhanced_macros": "Macros",
+      "gcode": "G-code"
     },
     "common": {
       "active": "act",
@@ -1453,6 +1454,21 @@
       "driver_sensor": "Motor driver sensor",
       "chart_title": "Temperature history",
       "chart_empty": "Waiting for temperature data…"
+    },
+    "gcode": {
+      "title": "G-code viewer",
+      "files": "Files",
+      "refresh": "Refresh list",
+      "no_files": "No g-code files on the printer.",
+      "hint": "Pick a file on the left; the preview is built in the browser.",
+      "layers": "Layer",
+      "plate": "Plate",
+      "segments": "segments",
+      "view_feature": "Feature type",
+      "view_filament": "Filament",
+      "view_speed": "Speed",
+      "view_width": "Width",
+      "view_height": "Height"
     }
   },
   "msg": {

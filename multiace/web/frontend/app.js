@@ -20,7 +20,8 @@ createApp({
     const CALIBRATION_TAB = true;
     // Orca profile section in Config (profile download + tool map).
     const ORCA_SECTION = true;
-    const _validTabs = new Set(["dashboard", "control", "enhanced_macros", "history", "queue", "favorites", "spools", "config", "devices", "diagnostics"]);
+    const _validTabs = new Set(["dashboard", "control", "enhanced_macros", "history", "queue", "favorites", "gcode", "spools", "config", "devices",
+      "diagnostics"]);
     if (CALIBRATION_TAB) _validTabs.add("calibration");
     const _storedTab = safeStore.getItem("multiace.tab");
     const _isPluginTab = (s) => typeof s === "string" && s.startsWith("plugin:");
@@ -77,6 +78,8 @@ createApp({
                   label: t("ui.tabs.queue")});
       items.push({key: "favorites", group: "printhub",
                   label: t("ui.tabs.favorites")});
+      items.push({key: "gcode", group: "printhub",
+                  label: t("ui.tabs.gcode")});
       items.push({key: "spools", label: t("ui.tabs.spools")});
       // Config children: Settings (the tab key stays "config"), Devices
       // (unit places, names, firmware flash) and Calibration (bowden path).
@@ -10836,6 +10839,11 @@ createApp({
       }
     }
 
+    // Stepper lines get their own colours so they never blend into the
+    // heater ones; the backend samples them every few seconds, hence the
+    // per-series t0/interval instead of one shared grid.
+    const TEMP_CHART_STEPPER_COLORS = ["#a78bfa", "#f472b6", "#22d3ee"];
+
     function tempChartPicked() {
       const out = [];
       const src = tempChart.series || {};
@@ -10843,8 +10851,12 @@ createApp({
         const rec = src[name];
         const temps = rec?.temperatures;
         if (!Array.isArray(temps) || temps.length < 2) return;
-        out.push({ name, label, color, temps,
-                   step: Math.max(1, Number(rec.step) || 1) });
+        if (!temps.some(v => typeof v === "number")) return;
+        out.push({
+          name, label, color, temps,
+          t0: Number(rec.t0) || 0,
+          interval: Number(rec.interval_s) || 1
+        });
       };
       push("heater_bed", enhancedTemperatureDisplayLabel({object: "heater_bed"}),
            "#e0a030");
@@ -10855,6 +10867,15 @@ createApp({
       push("temperature_sensor cavity",
            enhancedTemperatureDisplayLabel({object: "temperature_sensor cavity"}),
            "#7fbf3f");
+
+      let stepperIndex = 0;
+      for (const name of Object.keys(src)) {
+        if (!name.startsWith("tmc")) continue;
+        const axis = name.split("_").pop().toUpperCase();
+        push(name,
+             enhancedTemperatureDisplayLabel({object: name, kind: "stepper", axis}),
+             TEMP_CHART_STEPPER_COLORS[stepperIndex++ % TEMP_CHART_STEPPER_COLORS.length]);
+      }
       return out;
     }
 
@@ -10869,11 +10890,10 @@ createApp({
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const box = cv.getBoundingClientRect();
       const w = Math.max(240, Math.round(box.width || 320));
-      const h = 160;
+      const h = Math.round(box.height || 130);
       if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
         cv.width = Math.round(w * dpr);
         cv.height = Math.round(h * dpr);
-        cv.style.height = `${h}px`;
       }
       const ctx = cv.getContext("2d");
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -10882,13 +10902,19 @@ createApp({
 
       let lo = Infinity;
       let hi = -Infinity;
+      let tMin = Infinity;
+      let tMax = -Infinity;
       for (const s of picked) {
+        const span = (s.temps.length - 1) * s.interval;
+        if (s.t0 < tMin) tMin = s.t0;
+        if (s.t0 + span > tMax) tMax = s.t0 + span;
         for (const v of s.temps) {
+          if (typeof v !== "number") continue;
           if (v < lo) lo = v;
           if (v > hi) hi = v;
         }
       }
-      if (!Number.isFinite(lo)) return;
+      if (!Number.isFinite(lo) || !(tMax > tMin)) return;
       lo = Math.floor((lo - 2) / 10) * 10;
       hi = Math.ceil((hi + 2) / 10) * 10;
       if (hi - lo < 20) hi = lo + 20;
@@ -10917,31 +10943,194 @@ createApp({
         ctx.strokeStyle = s.color;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        const n = s.temps.length;
-        for (let i = 0; i < n; i += 1) {
-          const x = padL + plotW * (i / (n - 1));
-          const y = padT + plotH * (1 - (s.temps[i] - lo) / (hi - lo));
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
+        let drawing = false;
+        for (let i = 0; i < s.temps.length; i += 1) {
+          const v = s.temps[i];
+          if (typeof v !== "number") { drawing = false; continue; }
+          const x = padL + plotW * ((s.t0 + i * s.interval - tMin) / (tMax - tMin));
+          const y = padT + plotH * (1 - (v - lo) / (hi - lo));
+          if (drawing) ctx.lineTo(x, y);
+          else { ctx.moveTo(x, y); drawing = true; }
         }
         ctx.stroke();
       }
 
-      const longest = picked.reduce((a, b) =>
-        (b.temps.length > a.temps.length ? b : a));
-      const spanS = (longest.temps.length - 1) * tempChart.interval * longest.step;
-      const end = tempChart.at || Date.now();
-      const hhmm = (ms) => {
-        const d = new Date(ms);
+      const hhmm = (sec) => {
+        const d = new Date(sec * 1000);
         return `${String(d.getHours()).padStart(2, "0")}:` +
                `${String(d.getMinutes()).padStart(2, "0")}`;
       };
       ctx.fillStyle = muted;
-      ctx.fillText(hhmm(end - spanS * 1000), padL, h - 5);
+      ctx.fillText(hhmm(tMin), padL, h - 5);
       ctx.textAlign = "right";
-      ctx.fillText(hhmm(end), w - padR, h - 5);
+      ctx.fillText(hhmm(tMax), w - padR, h - 5);
       ctx.textAlign = "left";
     }
+
+    // --- G-code viewer ---------------------------------------------------
+    // The files live on the printer, so this tab only moves bytes and
+    // drives the renderer from gcode_preview.js: that module parses in a
+    // worker and draws with WebGL, which keeps a 40 000-move file smooth
+    // while the camera orbits.
+    const GCODE_FALLBACK_COLORS = ["#e05a4f", "#3fa7e0", "#5fbf7f",
+                                   "#e0b03f", "#a97fe0", "#e07fb0"];
+    const GCODE_VIEWS = [
+      {key: "feature", labelKey: "ui.gcode.view_feature"},
+      {key: "filament", labelKey: "ui.gcode.view_filament"},
+      {key: "speed", labelKey: "ui.gcode.view_speed"},
+      {key: "width", labelKey: "ui.gcode.view_width"},
+      {key: "height", labelKey: "ui.gcode.view_height"},
+    ];
+
+    const gcodeTab = reactive({
+      files: [], filesError: "", loadingFiles: false,
+      path: "", busy: false, progress: 0, error: "",
+      layers: 0, layerLo: 0, layerHi: 0,
+      viewType: "feature", showTravel: false, showToolchanges: true,
+      showPlate: true, segments: 0, decimated: null, colors: [],
+    });
+    const gcodeCanvas = ref(null);
+    let gcodeRenderer = null;
+    let gcodeGen = 0;
+
+    const gcodeViewOptions = computed(() =>
+      GCODE_VIEWS.map(v => ({key: v.key, label: t(v.labelKey)})));
+
+    async function loadGcodeFiles() {
+      if (gcodeTab.loadingFiles) return;
+      gcodeTab.loadingFiles = true;
+      try {
+        const res = await fetch(`${API}/gcode/files`);
+        const body = await res.json();
+        if (!res.ok || body.ok === false)
+          throw new Error(body.detail || body.error || `HTTP ${res.status}`);
+        gcodeTab.files = body.files || [];
+        gcodeTab.filesError = "";
+      } catch (e) {
+        gcodeTab.filesError = String(e?.message || e);
+      } finally {
+        gcodeTab.loadingFiles = false;
+      }
+    }
+
+    // OrcaSlicer and PrusaSlicer both record the filament colours in the
+    // header; reading them keeps the preview in the file's own colours
+    // without waiting for a preflight report.
+    async function gcodeFileColors(file) {
+      try {
+        const head = await file.slice(0, 16384).text();
+        const m = /^;\s*filament_colour\s*=\s*(.+)$/mi.exec(head);
+        if (!m) return [];
+        return m[1].split(";").map(v => v.trim())
+          .filter(v => /^#[0-9a-f]{6}$/i.test(v));
+      } catch (e) {
+        return [];
+      }
+    }
+
+    async function openGcode(path) {
+      if (!path || gcodeTab.busy) return;
+      const gen = ++gcodeGen;
+      gcodeTab.path = path;
+      gcodeTab.busy = true;
+      gcodeTab.progress = 0;
+      gcodeTab.error = "";
+      gcodeTab.layers = 0;
+      gcodeTab.segments = 0;
+      try {
+        const res = await fetch(
+          `${API}/gcode/download?path=${encodeURIComponent(path)}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const file = new File([blob], path.split("/").pop() || "print.gcode");
+        gcodeTab.colors = await gcodeFileColors(file);
+        const data = await MultiAceGcodePreview.parse(file, {
+          onProgress: (pct) => { if (gen === gcodeGen) gcodeTab.progress = pct; },
+        });
+        if (gen !== gcodeGen) return;
+        if (!data.segmentCount) throw new Error(t("ui.gpreview.no_extrusion"));
+        gcodeTab.layers = data.layerCount;
+        gcodeTab.segments = data.segmentCount;
+        gcodeTab.decimated = data.decimated;
+        gcodeTab.layerLo = 0;
+        gcodeTab.layerHi = Math.max(0, data.layerCount - 1);
+        await nextTick();
+        if (gen !== gcodeGen) return;
+        if (gcodeRenderer) {
+          try { gcodeRenderer.dispose(); } catch (e) {}
+        }
+        gcodeRenderer = new MultiAceGcodePreview.Renderer(gcodeCanvas.value);
+        gcodeRenderer.setData(data, (tool) => gcodeTab.colors[tool]
+          || GCODE_FALLBACK_COLORS[tool % GCODE_FALLBACK_COLORS.length]);
+        gcodeRenderer.setViewType(gcodeTab.viewType);
+        gcodeRenderer.setShowTravel(gcodeTab.showTravel);
+        gcodeRenderer.setShowToolchanges(gcodeTab.showToolchanges);
+        gcodeRenderer.setShowPlate(gcodeTab.showPlate);
+        gcodeRenderer.setLayerRange(gcodeTab.layerLo, gcodeTab.layerHi);
+        gcodeRenderer.resize();
+        gcodeRenderer.draw();
+      } catch (e) {
+        gcodeTab.error = String(e?.message || e);
+      } finally {
+        if (gen === gcodeGen) gcodeTab.busy = false;
+      }
+    }
+
+    function gcodeApply(fn) {
+      if (!gcodeRenderer) return;
+      fn(gcodeRenderer);
+      gcodeRenderer.draw();
+    }
+
+    function gcodeSetLayer(edge, value) {
+      const last = Math.max(0, gcodeTab.layers - 1);
+      const n = Math.round(Number(value));
+      if (!Number.isFinite(n)) return;
+      if (edge === "lo") gcodeTab.layerLo = Math.min(Math.max(0, n), gcodeTab.layerHi);
+      else gcodeTab.layerHi = Math.max(Math.min(last, n), gcodeTab.layerLo);
+      gcodeApply(r => r.setLayerRange(gcodeTab.layerLo, gcodeTab.layerHi));
+    }
+
+    function gcodeSetView(value) {
+      gcodeTab.viewType = value;
+      gcodeApply(r => r.setViewType(value));
+    }
+
+    function gcodeSetToggle(key, value) {
+      gcodeTab[key] = !!value;
+      if (key === "showTravel") gcodeApply(r => r.setShowTravel(gcodeTab.showTravel));
+      else if (key === "showToolchanges")
+        gcodeApply(r => r.setShowToolchanges(gcodeTab.showToolchanges));
+      else if (key === "showPlate")
+        gcodeApply(r => r.setShowPlate(gcodeTab.showPlate));
+    }
+
+    function gcodePreset(name) {
+      gcodeApply(r => r.setPreset(name));
+    }
+
+    function gcodeResize() {
+      if (!gcodeRenderer) return;
+      gcodeRenderer.resize();
+      gcodeRenderer.draw();
+    }
+
+    function gcodeFileSize(bytes) {
+      const n = Number(bytes);
+      if (!Number.isFinite(n) || n <= 0) return "";
+      if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    watch(tab, (value) => {
+      if (value !== "gcode") return;
+      if (!gcodeTab.files.length) loadGcodeFiles();
+      nextTick(gcodeResize);
+    });
+
+    window.addEventListener("resize", () => {
+      if (tab.value === "gcode") gcodeResize();
+    });
 
     function enhancedFormatTemperature(value) {
       if (value == null || value === "") return "–";
@@ -12528,6 +12717,9 @@ createApp({
       enhancedActiveFilamentTitle,
       enhancedTemperatures, enhancedTemperatureBusy,
       tempChart, tempChartEl, tempChartLegend, tempChartHasData,
+      gcodeTab, gcodeCanvas, gcodeViewOptions, loadGcodeFiles, openGcode,
+      gcodeSetLayer, gcodeSetView, gcodeSetToggle, gcodePreset,
+      gcodeResize, gcodeFileSize,
       loadTempChart, drawTempChart,
       enhancedTemperatureDisplayLabel, enhancedFormatTemperature,
       enhancedTemperatureControllable, enhancedTemperatureDraftValue,
