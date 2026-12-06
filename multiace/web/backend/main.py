@@ -25,6 +25,7 @@ import html
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -1165,6 +1166,292 @@ def _mock_enabled(request: Request | None = None) -> bool:
             return q.strip().lower() in ("1", "true", "yes", "on")
     return MOCK_MODE
 
+
+# ENHANCED_2_DIAGNOSTICS_API_V1
+# Read-only diagnostics. No restart, shell execution or printer commands.
+
+_DIAG_LOG_FILES = {
+    "web": "multiace_web.log",
+    "klipper": "klippy.log",
+    "moonraker": "moonraker.log",
+    "spoolman": "spoolman.log",
+}
+_DIAG_TAIL_LIMIT = 256 * 1024
+_DIAG_DOWNLOAD_LIMIT = 5 * 1024 * 1024
+
+
+def _diag_path(source: str) -> Path:
+    if source not in _DIAG_LOG_FILES:
+        raise HTTPException(400, "unknown diagnostic source")
+
+    root = (Path(MULTIACE_PRINTER_DATA) / "logs").resolve()
+    path = root / _DIAG_LOG_FILES[source]
+
+    # Reject symlinks escaping the approved printer log directory.
+    if path.resolve().parent != root:
+        raise HTTPException(403, "log path outside approved directory")
+
+    return path
+
+
+def _diag_tail(path: Path, limit: int) -> bytes:
+    with path.open("rb") as handle:
+        handle.seek(0, 2)
+        size = handle.tell()
+        handle.seek(max(0, size - limit))
+        return handle.read(limit)
+
+
+def _diag_level(line: str) -> str:
+    lower = line.lower()
+    if any(word in lower for word in (
+        "error", "exception", "traceback", "critical", "fatal"
+    )):
+        return "error"
+    if "warning" in lower or "warn" in lower:
+        return "warning"
+    return "info"
+
+
+def _diag_mock_data() -> dict:
+    return {
+        "services": [
+            {"id": name, "state": "demo"}
+            for name in ("web", "moonraker", "klipper", "spoolman")
+        ],
+        "logs": {
+            "web": [
+                "INFO Enhanced 2.0 demo backend started",
+                "INFO Diagnostics API ready",
+                "WARNING Example connection retry",
+                "ERROR Example diagnostic event",
+            ],
+            "klipper": [
+                "INFO Klipper demo initialized",
+                "INFO Toolhead standby",
+            ],
+            "moonraker": [
+                "INFO Moonraker demo connected",
+            ],
+            "spoolman": [
+                "INFO Spoolman demo healthy",
+            ],
+        },
+    }
+
+
+def _diag_ace_snapshot(items: Any, demo: bool = False) -> list[dict]:
+    """Read-only ACE connection summary. Never infer reconnecting."""
+    if not isinstance(items, list):
+        return []
+
+    result = []
+    for pos, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        try:
+            idx = int(item.get("idx", item.get("index", pos)))
+        except (TypeError, ValueError):
+            continue
+        if not 0 <= idx < 32:
+            continue
+
+        connected = item.get("connected")
+        if demo:
+            state = "demo"
+        elif item.get("fw_hold") is True:
+            state = "held"
+        elif connected is True:
+            state = "online"
+        elif connected is False:
+            state = "offline"
+        else:
+            state = "unknown"
+
+        result.append({
+            "idx": idx,
+            "state": state,
+            "model": str(item.get("model") or "")[:80],
+            "protocol": str(item.get("protocol") or "")[:40],
+            "connect_error": (
+                "" if demo
+                else str(item.get("connect_error") or "").strip()[:200]
+            ),
+        })
+    return result
+
+
+@app.get("/api/enhanced/diagnostics")
+async def enhanced_diagnostics(request: Request) -> dict:
+    if MOCK_MODE:
+        mock = _diag_mock_data()
+        return {
+            "mock": True,
+            "services": mock["services"],
+            "aces": _diag_ace_snapshot(
+                (_mock_load(MOCK_STATE_FILE, {}) or {}).get("aces"),
+                demo=True,
+            ),
+            "aces_available": True,
+            "sources": [
+                {"id": key, "name": filename, "available": True}
+                for key, filename in _DIAG_LOG_FILES.items()
+            ],
+        }
+
+    services = [{"id": "web", "state": "online"}]
+    aces = []
+    aces_available = False
+
+    try:
+        result = await _mr_get("/server/info")
+        info = result.get("result") or {}
+        services.append({"id": "moonraker", "state": "online"})
+        services.append({
+            "id": "klipper",
+            "state": str(info.get("klippy_state") or "unknown"),
+        })
+        # Query ACE state only when Klipper is ready. This is a
+        # read-only query and respects the existing homing I/O gate.
+        if info.get("klippy_state") == "ready":
+            try:
+                raw = await _query_state_gated()
+                ace_state = raw.get("ace") if isinstance(raw, dict) else None
+                if isinstance(ace_state, dict):
+                    aces = _diag_ace_snapshot(ace_state.get("aces"))
+                    aces_available = True
+            except Exception:
+                # Unavailable is different from "zero ACEs configured".
+                pass
+    except Exception:
+        services.extend([
+            {"id": "moonraker", "state": "offline"},
+            {"id": "klipper", "state": "unknown"},
+        ])
+
+    # Reuse the existing read-only Spoolman connection probe.
+    # The mock-mode branch returns before reaching this code.
+    try:
+        ping = await spoolman_ping()
+        if ping.get("ok"):
+            spoolman_state = "online"
+        elif ping.get("reason") == "no_url":
+            spoolman_state = "not_configured"
+        else:
+            spoolman_state = "offline"
+    except Exception:
+        spoolman_state = "unknown"
+
+    services.append({
+        "id": "spoolman",
+        "state": spoolman_state,
+    })
+
+    sources = []
+    for key, filename in _DIAG_LOG_FILES.items():
+        try:
+            path = _diag_path(key)
+            stat = path.stat()
+            sources.append({
+                "id": key,
+                "name": filename,
+                "available": path.is_file(),
+                "size": stat.st_size,
+                "updated": stat.st_mtime,
+            })
+        except (OSError, HTTPException):
+            sources.append({
+                "id": key, "name": filename, "available": False
+            })
+
+    return {
+        "mock": False,
+        "services": services,
+        "aces": aces,
+        "aces_available": aces_available,
+        "sources": sources,
+    }
+
+
+@app.get("/api/enhanced/diagnostics/logs")
+async def enhanced_diagnostic_logs(
+    request: Request,
+    source: str = "web",
+    level: str = "all",
+    query: str = "",
+    limit: int = 200,
+) -> dict:
+    if source not in _DIAG_LOG_FILES:
+        raise HTTPException(400, "unknown diagnostic source")
+    if level not in ("all", "info", "warning", "error"):
+        raise HTTPException(400, "invalid log level")
+    if len(query) > 120:
+        raise HTTPException(400, "search too long")
+
+    limit = max(1, min(limit, 500))
+
+    if MOCK_MODE:
+        raw = _diag_mock_data()["logs"][source]
+    else:
+        path = _diag_path(source)
+        if not path.is_file():
+            raise HTTPException(404, "log unavailable")
+
+        data = _diag_tail(path, _DIAG_TAIL_LIMIT)
+        raw = data.decode("utf-8", errors="replace").splitlines()
+
+        if path.stat().st_size > _DIAG_TAIL_LIMIT and raw:
+            raw = raw[1:]
+
+    needle = query.casefold().strip()
+    lines = []
+
+    for line in raw:
+        kind = _diag_level(line)
+        if level != "all" and kind != level:
+            continue
+        if needle and needle not in line.casefold():
+            continue
+        lines.append({"text": line, "level": kind})
+
+    return {
+        "mock": MOCK_MODE,
+        "source": source,
+        "level": level,
+        "query": query,
+        "total": len(lines),
+        "lines": lines[-limit:],
+    }
+
+
+@app.get("/api/enhanced/diagnostics/download")
+async def enhanced_diagnostic_download(
+    request: Request, source: str = "web"
+):
+    if source not in _DIAG_LOG_FILES:
+        raise HTTPException(400, "unknown diagnostic source")
+
+    if MOCK_MODE:
+        content = "\\n".join(
+            _diag_mock_data()["logs"][source]
+        ).encode("utf-8")
+    else:
+        path = _diag_path(source)
+        if not path.is_file():
+            raise HTTPException(404, "log unavailable")
+        content = _diag_tail(path, _DIAG_DOWNLOAD_LIMIT)
+
+    filename = _DIAG_LOG_FILES[source]
+    return Response(
+        content=content,
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.get("/api/health")
 async def health() -> dict:
     return {"status": "ok", "version": VERSION, "ts": time.time(),
@@ -2128,35 +2415,44 @@ def _read_display_index_base() -> int:
 # Former shipped [ace] update_url_base (static mirror), read as unset.
 _LEGACY_UPDATE_URL_BASE = "https://postapocalyptic-diy.com/software/updates"
 
+# Enhanced 2.0 update policy: own releases only for future installs.
+# Upstream is informational. Applying is blocked until verified
+# backup and rollback are implemented and tested.
+_ENHANCED_UPDATE_REPO = "atikturk/multiace-enhanced"
+_ENHANCED_UPSTREAM_REPO = "decay71/multiACE"
+_ENHANCED_UPDATE_APPLY_READY = False
+
 
 def _read_update_cfg() -> dict[str, str]:
-    """Pull update_repo, update_prerelease and update_url_base from
-    ace.cfg so the Web backend uses the same source as the gcode
-    ACE_UPDATE_* commands. Falls back to defaults if the cfg isn't
-    parseable or keys are missing."""
-    repo = "decay71/multiACE"
+    """Enhanced update policy: fixed release source.
+
+    Only the prerelease preference is read from ace.cfg.
+    Repository and mirror overrides are deliberately ignored.
+    """
     prerelease = "0"
-    url_base = ""
+
     try:
-        text = Path(_resolve_cfg_path()).read_text(encoding="utf-8")
-        main, _per_ace = _extract_params(text)
-        if "update_repo" in main and main["update_repo"]:
-            repo = main["update_repo"]
-        v = main.get("update_prerelease", "").strip().lower()
-        if v in ("true", "1", "yes", "on"):
+        cfg_text = Path(
+            _resolve_cfg_path()
+        ).read_text(encoding="utf-8")
+
+        main, _per_ace = _extract_params(cfg_text)
+
+        value = str(
+            main.get("update_prerelease", "")
+        ).strip().lower()
+
+        if value in ("true", "1", "yes", "on"):
             prerelease = "1"
-        if "update_url_base" in main and main["update_url_base"]:
-            url_base = main["update_url_base"].strip()
-        # The old shipped static mirror counts as unset: updates come from
-        # GitHub without anyone editing ace.cfg (same rule as ace.py).
-        if url_base.rstrip("/").lower() == _LEGACY_UPDATE_URL_BASE:
-            url_base = ""
+
     except Exception:
+        # A missing or malformed config cannot redirect the source.
         pass
+
     return {
-        "MULTIACE_UPDATE_REPO":      repo,
+        "MULTIACE_UPDATE_REPO": _ENHANCED_UPDATE_REPO,
         "MULTIACE_UPDATE_PRERELEASE": prerelease,
-        "MULTIACE_UPDATE_URL_BASE":  url_base,
+        "MULTIACE_UPDATE_URL_BASE": "",
     }
 
 async def _run_update_script(args: list[str], timeout: float) -> dict:
@@ -2308,6 +2604,13 @@ async def update_status() -> dict:
     return {
         "managed": MULTIACE_MANAGED,
         "owner": "platform" if MULTIACE_MANAGED else "multiACE",
+        "enhanced_repo": _ENHANCED_UPDATE_REPO,
+        "upstream_repo": _ENHANCED_UPSTREAM_REPO,
+        "apply_ready": _ENHANCED_UPDATE_APPLY_READY,
+        "apply_block_reason": (
+            "" if _ENHANCED_UPDATE_APPLY_READY
+            else "verified_backup_and_rollback_pending"
+        ),
     }
 
 @app.post("/api/update/apply")
@@ -2317,6 +2620,13 @@ async def update_apply(force: bool = False) -> dict:
         raise HTTPException(
             status_code=409,
             detail="multiACE updates are managed by the platform.",
+        )
+
+    if not _ENHANCED_UPDATE_APPLY_READY:
+        raise HTTPException(
+            status_code=409,
+            detail="Enhanced update apply blocked: verified backup and "
+                   "rollback are not ready.",
         )
 
     if not _DEBUG_FLAG_PATH.exists():
@@ -2564,14 +2874,16 @@ async def _list_webcams() -> tuple[list, str]:
         })
     return out, ("" if out else "no camera configured in Moonraker")
 
-async def _resolve_webcam(name: str = "") -> dict:
+async def _resolve_webcam(
+    name: str = "", *, listed: tuple[list, str] | None = None
+) -> dict:
     """The camera called `name`, else the first real one.
 
     The default prefers a streamed camera over an iframe page; an
     unknown name (camera removed or renamed in Fluidd) falls back to the
     default instead of failing, so a stale browser choice heals itself.
     """
-    cams, reason = await _list_webcams()
+    cams, reason = await _list_webcams() if listed is None else listed
     if not cams:
         return {"available": False, "reason": reason}
     want = (name or "").strip().lower()
@@ -2590,8 +2902,9 @@ async def webcam_info(request: Request, cam: str = "") -> dict:
         return {**(_mock_load("mock_webcam.json") or {"available": False,
                                                       "reason": "no fixture"}),
                 "mock": True}
-    cams, _ = await _list_webcams()
-    info = dict(await _resolve_webcam(cam))
+    listed = await _list_webcams()
+    cams, _ = listed
+    info = dict(await _resolve_webcam(cam, listed=listed))
     # The picker's list: names and kinds only, never addresses.
     info["cameras"] = [{"name": c["name"], "kind": c["kind"]} for c in cams]
     if info.get("available") and info.get("kind") == "iframe":
@@ -2790,6 +3103,35 @@ async def console_logs(request: Request, lines: int = 100,
     out = [ln for ln in _console_lines if ln["id"] > since_id]
     return {"lines": out[-n:], "buffer_max": CONSOLE_BUFFER_MAX}
 
+
+class _ConsoleCommandPayload(BaseModel):
+    script: str
+
+@app.post("/api/console")
+async def console_send(request: Request, req: _ConsoleCommandPayload) -> dict:
+    """Send one console command through Moonraker."""
+    script = req.script.strip()
+    if not script or len(script) > 512 or "\n" in req.script or "\r" in req.script:
+        raise HTTPException(400, "Invalid console command")
+
+    # A process running in demo mode must never send real G-code,
+    # even when a request explicitly contains ?mock=0.
+    if MOCK_MODE:
+        return {"ok": True, "mock": True}
+
+    try:
+        await _mr_post("/printer/gcode/script", {"script": script},
+                       timeout=180.0)
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            exc.response.status_code,
+            f"moonraker: {exc.response.text[:500]}"
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"moonraker: {exc}")
+
+    return {"ok": True, "mock": False}
+
 # ---------------------------------------------------------------------------
 # Live print control: verbs, not G-code
 # ---------------------------------------------------------------------------
@@ -2953,6 +3295,11 @@ def _enclosure_state(status: dict):
 def _print_control_state(status: dict) -> dict:
     """Speed, flow, fan, temperatures and progress, READ BACK from
     Moonraker so a change made on the printer's display shows up here."""
+    stats = status.get("print_stats") or {}
+    try:
+        elapsed_s = round(max(0.0, float(stats.get("print_duration") or 0)), 1)
+    except (TypeError, ValueError, OverflowError):
+        elapsed_s = None
     gm = status.get("gcode_move") or {}
     ext = status.get(_active_extruder(status)) or {}
     bed = status.get("heater_bed") or {}
@@ -2961,6 +3308,29 @@ def _print_control_state(status: dict) -> dict:
         z_offset = round(float(homing[2]), 3)
     except (TypeError, ValueError, IndexError):
         z_offset = 0.0
+
+    temp_items = []
+
+    def add_temperature(obj, label, kind):
+        reading = status.get(obj)
+        if not isinstance(reading, dict):
+            return
+        if reading.get("temperature") is None and reading.get("target") is None:
+            return
+        temp_items.append({
+            "object": obj,
+            "label": label,
+            "kind": kind,
+            "temperature": reading.get("temperature"),
+            "target": reading.get("target"),
+            "power": reading.get("power"),
+        })
+
+    add_temperature("heater_bed", "Bed", "bed")
+    for idx, extruder_name in enumerate(_EXTRUDERS):
+        add_temperature(extruder_name, f"E{idx} Nozzle", "nozzle")
+    add_temperature(CAVITY_SENSOR, "Cavity", "cavity")
+
     return {
         "speed_factor":   _pct(gm.get("speed_factor")),
         "extrude_factor": _pct(gm.get("extrude_factor")),
@@ -2969,12 +3339,14 @@ def _print_control_state(status: dict) -> dict:
         "light":          _chamber_light_pct(status),
         "detection":      _defect_detection_on(status),
         "enclosure":      _enclosure_state(status),
+        "temperatures": temp_items,
         "nozzle": {"temp": ext.get("temperature"), "target": ext.get("target")},
         "bed":    {"temp": bed.get("temperature"), "target": bed.get("target")},
         "progress": round(float(
             (status.get("virtual_sdcard") or {}).get("progress") or 0.0) * 100.0, 1),
         "message":  (status.get("display_status") or {}).get("message") or "",
         "state":    (status.get("print_stats") or {}).get("state") or "",
+        "elapsed_s": elapsed_s,
         "filename": (status.get("print_stats") or {}).get("filename") or "",
     }
 
@@ -3062,6 +3434,151 @@ async def _require_enclosure_drivable() -> None:
         raise HTTPException(409, "the enclosure is running a mode and drives "
                                  "its fans itself; stop it first")
 
+
+# ENHANCED_2_MOTION_API_V1
+# Snapmaker U1 motion controls. Mock mode never contacts Moonraker.
+_enhanced_motion_mock_homed = set()
+_enhanced_motion_mock_pos = {"X": 0.0, "Y": 0.0, "Z": 0.0}
+_enhanced_motion_lock = asyncio.Lock()
+
+
+async def _enhanced_motion_state(request: Request) -> dict:
+    if MOCK_MODE or _mock_enabled(request):
+        pc = _mock_load("mock_print_control.json") or {}
+        return {
+            "state": str(pc.get("state") or "standby").lower(),
+            "homed_axes": "".join(
+                a.lower() for a in "XYZ"
+                if a in _enhanced_motion_mock_homed
+            ),
+            "position": dict(_enhanced_motion_mock_pos),
+            "mock": True,
+        }
+
+    try:
+        status = await _print_status()
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"moonraker: {e}")
+
+    toolhead = status.get("toolhead") or {}
+    print_stats = status.get("print_stats") or {}
+
+    if not toolhead or not print_stats:
+        raise HTTPException(503, "printer motion status unavailable")
+
+    return {
+        "state": str(print_stats.get("state") or "").lower(),
+        "homed_axes": str(toolhead.get("homed_axes") or "").lower(),
+        "position": toolhead.get("position"),
+        "mock": False,
+    }
+
+
+@app.get("/api/enhanced/motion")
+async def enhanced_motion_get(request: Request) -> dict:
+    return await _enhanced_motion_state(request)
+
+
+@app.post("/api/enhanced/motion")
+async def enhanced_motion_post(request: Request, payload: dict) -> dict:
+    action = str(payload.get("action") or "").lower()
+    axis = str(payload.get("axis") or "").upper()
+    raw_step = payload.get("step")
+
+    if action not in ("home", "jog", "motors_off"):
+        raise HTTPException(400, "unknown motion action")
+
+    if action == "home":
+        if axis not in ("", "X", "Y", "Z"):
+            raise HTTPException(400, "invalid home axis")
+        script = "G28 " + axis if axis else "G28"
+
+    elif action == "motors_off":
+        if axis:
+            raise HTTPException(400, "motors_off takes no axis")
+        script = "M84"
+
+    else:
+        if axis not in ("X", "Y", "Z"):
+            raise HTTPException(400, "invalid jog axis")
+
+        if isinstance(raw_step, bool) or not isinstance(
+            raw_step, (int, float)
+        ):
+            raise HTTPException(400, "invalid jog distance")
+
+        step = float(raw_step)
+        allowed = (
+            (-100, -10, -1, 1, 10, 100)
+            if axis in ("X", "Y")
+            else (-25, -1, -0.1, 0.1, 1, 25)
+        )
+
+        if step not in allowed:
+            raise HTTPException(400, "unsupported jog distance")
+
+        feed = 600 if axis == "Z" else 6000
+        distance = format(step, "g")
+
+        script = (
+            "SAVE_GCODE_STATE NAME=MULTIACE_WEB_JOG\\n"
+            "G91\\n"
+            f"G1 {axis}{distance} F{feed}\\n"
+            "RESTORE_GCODE_STATE NAME=MULTIACE_WEB_JOG"
+        )
+
+    async with _enhanced_motion_lock:
+        state = await _enhanced_motion_state(request)
+
+        if state["state"] in ("printing", "paused"):
+            raise HTTPException(
+                409, "motion locked during printing or pause"
+            )
+
+        if state["state"] in ("error", "shutdown"):
+            raise HTTPException(409, "printer is not ready")
+
+        if action == "jog":
+            if axis.lower() not in state["homed_axes"]:
+                raise HTTPException(409, "home axis before jogging")
+
+        if state["mock"]:
+            if action == "home":
+                _enhanced_motion_mock_homed.update(
+                    "XYZ" if not axis else axis
+                )
+            elif action == "motors_off":
+                _enhanced_motion_mock_homed.clear()
+            else:
+                _enhanced_motion_mock_pos[axis] += step
+
+            result = await _enhanced_motion_state(request)
+            return {
+                "ok": True,
+                "mock": True,
+                "script": script,
+                **result,
+            }
+
+        if _homing_active():
+            raise HTTPException(409, "homing in progress")
+
+        try:
+            await _mr_post(
+                "/printer/gcode/script",
+                {"script": script},
+                timeout=120.0 if action == "home" else 30.0,
+            )
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"moonraker: {e}")
+
+        return {
+            "ok": True,
+            "mock": False,
+            "script": script,
+        }
+
+
 @app.get("/api/print-control")
 async def print_control_state(request: Request) -> dict:
     if _mock_enabled(request):
@@ -3070,6 +3587,53 @@ async def print_control_state(request: Request) -> dict:
         return _print_control_state(await _print_status())
     except httpx.HTTPError as e:
         raise HTTPException(502, f"moonraker: {e}")
+
+
+class EnhancedTemperatureRequest(BaseModel):
+    object: str
+    target: float
+
+@app.post("/api/temperature")
+async def enhanced_temperature_set(
+        request: Request, req: EnhancedTemperatureRequest) -> dict:
+    import math
+
+    obj = req.object.strip()
+    allowed = {"heater_bed", "extruder", "extruder1",
+               "extruder2", "extruder3"}
+
+    if obj not in allowed:
+        raise HTTPException(400, "unknown temperature object")
+
+    target = float(req.target)
+    if not math.isfinite(target) or not 0 <= target <= 350:
+        raise HTTPException(400, "invalid target temperature")
+
+    if _mock_enabled(request):
+        return {"ok": True, "mock": True,
+                "object": obj, "target": target}
+
+    await _require_object(obj, obj)
+    heater_type = "bed" if obj == "heater_bed" else "nozzle"
+    low, high = await _heater_limits(heater_type, extruder=obj)
+
+    if target != 0 and not low <= target <= high:
+        raise HTTPException(
+            400, f"target must be between {low} and {high} °C"
+        )
+
+    try:
+        await _mr_post("/printer/gcode/script", {
+            "script": f"SET_HEATER_TEMPERATURE HEATER={obj} TARGET={target:g}"
+        }, timeout=30.0)
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(exc.response.status_code,
+                            f"moonraker: {exc.response.text[:500]}")
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"moonraker: {exc}")
+
+    return {"ok": True, "mock": False,
+            "object": obj, "target": target}
 
 @app.post("/api/print-control")
 async def print_control(request: Request, req: PrintControl) -> dict:
@@ -3480,6 +4044,142 @@ _MACRO_BUCKETS = (
     ("mode",   lambda m: m.startswith("ACEF__Mode") or m == "SET_ACE_MODE"),
     ("status", lambda m: m.startswith("ACEG__")),
 )
+
+
+# ENHANCED_2_MACROS_API_V1
+# Eski Enhanced makro kesfi: tum kullanici makrolari,
+# Mainsail gorunurluk kurallari ve bes kategori.
+
+_ENHANCED_MACRO_GROUPS = (
+    "multiace", "print", "calibration", "filament", "other"
+)
+
+def _enhanced_macro_group(name: str) -> str:
+    u = str(name or "").upper()
+
+    if "ACE" in u or "MULTIACE" in u:
+        return "multiace"
+    if any(x in u for x in (
+        "FILAMENT", "LOAD", "UNLOAD", "PURGE", "RETRACT", "M600"
+    )):
+        return "filament"
+    if any(x in u for x in (
+        "CALIB", "BED_MESH", "SCREW", "Z_TILT",
+        "PID", "SHAPER", "PROBE", "LEVEL"
+    )):
+        return "calibration"
+    if any(x in u for x in (
+        "PRINT", "PAUSE", "RESUME", "CANCEL"
+    )):
+        return "print"
+    return "other"
+
+
+@app.get("/api/enhanced/macros")
+async def list_enhanced_macros(request: Request) -> dict:
+    if _mock_enabled(request):
+        data = _mock_load("mock_enhanced_macros.json")
+        if isinstance(data, dict):
+            return {**data, "mock": True}
+        return {
+            "all": [], "categorized": {
+                k: [] for k in _ENHANCED_MACRO_GROUPS
+            },
+            "counts": {"all": 0, "visible": 0, "hidden": 0},
+            "mock": True,
+        }
+
+    try:
+        objects_data = await _mr_get("/printer/objects/list")
+        config_data = await _mr_get("/printer/objects/query?configfile")
+    except httpx.HTTPError as e:
+        return {
+            "all": [],
+            "categorized": {
+                k: [] for k in _ENHANCED_MACRO_GROUPS
+            },
+            "counts": {"all": 0, "visible": 0, "hidden": 0},
+            "error": f"moonraker: {e}",
+        }
+
+    objects = objects_data.get("result", {}).get("objects", []) or []
+
+    settings = (
+        config_data.get("result", {})
+        .get("status", {})
+        .get("configfile", {})
+        .get("settings", {})
+        or {}
+    )
+    settings_lower = {
+        str(k).lower(): v
+        for k, v in settings.items()
+        if isinstance(v, dict)
+    }
+
+    raw = sorted(
+        (
+            name for name in objects
+            if isinstance(name, str)
+            and name.lower().startswith("gcode_macro ")
+        ),
+        key=str.lower,
+    )
+
+    categories = {
+        k: [] for k in _ENHANCED_MACRO_GROUPS
+    }
+    visible = []
+    hidden = []
+
+    for obj in raw:
+        name = obj[len("gcode_macro "):].strip()
+        if not name:
+            continue
+
+        cfg = settings_lower.get(obj.lower(), {})
+
+        reason = None
+        if name.startswith("_"):
+            reason = "underscore"
+        elif name.upper().startswith("ACEH__UPDATE_"):
+            reason = "firmware_update_hidden"
+        elif "rename_existing" in cfg:
+            reason = "rename_existing"
+
+        if reason:
+            hidden.append({
+                "name": name,
+                "object": obj,
+                "reason": reason,
+            })
+            continue
+
+        group = _enhanced_macro_group(name)
+        item = {
+            "name": name,
+            "object": obj,
+            "group": group,
+        }
+
+        visible.append(item)
+        categories[group].append(item)
+
+    visible.sort(key=lambda item: item["name"].lower())
+    for items in categories.values():
+        items.sort(key=lambda item: item["name"].lower())
+
+    return {
+        "all": visible,
+        "categorized": categories,
+        "hidden": hidden,
+        "counts": {
+            "all": len(raw),
+            "visible": len(visible),
+            "hidden": len(hidden),
+        },
+    }
+
 
 @app.get("/api/macros")
 async def list_macros() -> dict:
@@ -4398,6 +5098,351 @@ async def spoolman_adopt(payload: dict | None = None) -> dict:
         raise HTTPException(400, "spool mode is local - adopt disabled")
     return {"ok": True, "id": await _spoolman_adopt_one(smid)}
 
+# --- ENHANCED_SPOOLMAN_MANAGER_V1 ---
+# Spoolman is authoritative; Klipper alone writes local bindings.
+# Read endpoints never import inventory, and unknown RFID tags are never adopted.
+
+def _manager_number(value):
+    try:
+        n = float(value)
+        return round(n, 2) if math.isfinite(n) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _manager_state():
+    return _parse_state
+
+
+async def _manager_context():
+    state = _parse_state(await _query_state_gated())
+    base = str(state.get('spoolman_url') or '').strip().rstrip('/')
+    if not base:
+        raise HTTPException(409, 'Spoolman address is not configured')
+    return state, base
+
+
+def _manager_require_idle(state):
+    # 1.94 parsed state exposes printer_state, not print_status.
+    # Fail closed for unknown, busy, printing, paused and error states.
+    current = str(state.get('printer_state') or '').lower()
+    if current not in ('standby', 'idle', 'ready', 'complete', 'cancelled'):
+        raise HTTPException(409, 'Yazici guvenli bosta durumda degil; makara ayarlari degistirilemez')
+
+
+def _manager_int(value, label, minimum=0, maximum=99999999):
+    if isinstance(value, bool) or not str(value).isdigit():
+        raise HTTPException(400, f'{label}: tam sayi bekleniyor')
+    n = int(value)
+    if n < minimum or n > maximum:
+        raise HTTPException(400, f'{label}: gecersiz aralik')
+    return n
+
+
+def _manager_slot(state, ai, si):
+    for ace in (state.get('aces') or []):
+        if ace.get('idx') == ai:
+            for slot in (ace.get('slots') or []):
+                if slot.get('idx') == si:
+                    return slot
+    raise HTTPException(404, 'ACE yuvasi bulunamadi')
+
+
+def _manager_local_by_sm(state):
+    return {str(v.get('spoolman_id')): str(v.get('id') or k)
+            for k, v in (state.get('spools') or {}).items()
+            if isinstance(v, dict) and str(v.get('spoolman_id') or '').strip()}
+
+
+def _manager_bound_slot(state, smid):
+    locid = _manager_local_by_sm(state).get(str(smid))
+    if locid:
+        for k, v in (state.get('spool_binding') or {}).items():
+            if str(v) == locid:
+                return k
+    return None
+
+
+def _manager_pending_mm(state, smid):
+    locid = _manager_local_by_sm(state).get(str(smid))
+    if not locid:
+        return 0.0
+    obj = (state.get('spools') or {}).get(locid, {})
+    try:
+        d = float(obj.get('used_mm') or 0) - float(obj.get('spoolman_synced_mm') or 0)
+        return max(0.0, d)
+    except (TypeError, ValueError):
+        raise HTTPException(409, 'Yerel tuketim sayaci gecersiz; gramaj duzeltmesi guvensiz')
+
+
+def _manager_cache_expire():
+    _spoolman_cache['ts'] = 0.0
+
+
+async def _manager_spool_patch(base, smid, data):
+    async with httpx.AsyncClient(timeout=_SPOOLMAN_TIMEOUT) as client:
+        try:
+            r = await client.patch(f'{base}/api/v1/spool/{smid}', json=data)
+            r.raise_for_status()
+            result = r.json()
+        except httpx.HTTPStatusError as e:
+            raise HTTPException(502, 'Spoolman guncellemeyi reddetti: HTTP %s %s'
+                                % (e.response.status_code, e.response.text[:200]))
+        except (httpx.HTTPError, ValueError) as e:
+            raise HTTPException(502, 'Spoolman baglantisi: %s' % str(e)[:200])
+    _manager_cache_expire()
+    return result
+
+
+@app.get('/api/spoolman/manager')
+async def enhanced_spoolman_manager_page():
+    path = Path(FRONTEND_DIR) / 'spoolman-manager.html'
+    if not path.is_file():
+        raise HTTPException(404, 'Spoolman manager HTML not installed')
+    return FileResponse(path, media_type='text/html; charset=utf-8',
+                        headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/api/spoolman/manager/data')
+async def enhanced_spoolman_manager_data() -> dict:
+    state, base = await _manager_context()
+    rows = []
+    local = _manager_local_by_sm(state)
+    for sp in await _spoolman_collection(base):
+        if not isinstance(sp, dict):
+            continue
+        fil = sp.get('filament') or {}
+        ven = fil.get('vendor') or {}
+        smid = str(sp.get('id') or '')
+        color = str(fil.get('color_hex') or '').strip().lstrip('#')
+        if not color:
+            color = str(fil.get('multi_color_hexes') or '').split(',')[0].lstrip('#')
+        rows.append({
+            'id': smid, 'filament_id': fil.get('id'),
+            'name': str(fil.get('name') or ''),
+            'vendor': str(ven.get('name') or ''),
+            'material': str(fil.get('material') or ''),
+            'color': color[:6],
+            'used_g': _manager_number(sp.get('used_weight')),
+            'remaining_g': _manager_number(sp.get('remaining_weight')),
+            'initial_g': _manager_number(sp.get('initial_weight')),
+            'price': _manager_number(sp.get('price')),
+            'registered': sp.get('registered'),
+            'last_used': sp.get('last_used'),
+            'location': str(sp.get('location') or ''),
+            'comment': str(sp.get('comment') or ''),
+            'archived': bool(sp.get('archived')),
+            'local_id': local.get(smid),
+            'bound_slot': _manager_bound_slot(state, smid),
+            'pending_mm': round(_manager_pending_mm(state, smid), 1),
+        })
+    rows.sort(key=lambda x: int(x['id']) if x['id'].isdigit() else 0)
+    slots = []
+    for ace in (state.get('aces') or []):
+        ai = ace.get('idx')
+        if not isinstance(ai, int):
+            continue
+        for sl in (ace.get('slots') or []):
+            si = sl.get('idx')
+            if not isinstance(si, int):
+                continue
+            key = f'{ai}_{si}'
+            loc_id = (state.get('spool_binding') or {}).get(key)
+            current = (state.get('spools') or {}).get(str(loc_id), {})
+            slots.append({
+                'ace': ai, 'slot': si, 'name': f'ACE {ai + 1} / Yuva {si + 1}',
+                'state': sl.get('state') or 'unknown',
+                'material': sl.get('material') or '', 'sku': sl.get('sku') or '',
+                'uid': sl.get('uid') or '', 'bound_sm': str(current.get('spoolman_id') or ''),
+            })
+    # Enumerate filament catalog only for user-initiated new-spool creation.
+    filaments = []
+    try:
+        async with httpx.AsyncClient(timeout=_SPOOLMAN_TIMEOUT) as client:
+            r = await client.get(f'{base}/api/v1/filament')
+            r.raise_for_status()
+            catalog = r.json()
+            if isinstance(catalog, list):
+                filaments = [
+                    {'id': x.get('id'), 'name': x.get('name') or '',
+                     'material': x.get('material') or '',
+                     'vendor': ((x.get('vendor') or {}).get('name') or ''),
+                     'weight': _manager_number(x.get('weight'))}
+                    for x in catalog if isinstance(x, dict)
+                ]
+    except Exception as e:
+        _trace.info('Spoolman manager catalog unavailable: %s', e)
+    return {'spools': rows, 'slots': slots, 'filaments': filaments,
+            'mode': state.get('spool_mode'),
+            'auto_sync': bool(state.get('spoolman_auto')),
+            'auto_adopt': bool(state.get('spoolman_tag_auto_adopt')),
+            'printing': str(state.get('printer_state') or '').lower()
+                        not in ('standby', 'idle', 'ready', 'complete', 'cancelled')}
+
+
+@app.post('/api/spoolman/manager/bind')
+async def enhanced_spoolman_manager_bind(payload: dict) -> dict:
+    smid = _manager_int(payload.get('spoolman_id'), 'spoolman_id', 1)
+    ai = _manager_int(payload.get('ace'), 'ace', 0, 3)
+    si = _manager_int(payload.get('slot'), 'slot', 0, 3)
+    if payload.get('confirm') is not True:
+        raise HTTPException(400, 'Fiziksel makara dogrulamasi gerekli')
+    if _spoolman_lock.locked():
+        raise HTTPException(409, 'Spoolman senkronizasyonu devam ediyor')
+    async with _spoolman_lock:
+        state, base = await _manager_context()
+        _manager_require_idle(state)
+        if state.get('spool_mode') != 'spoolman':
+            raise HTTPException(409, 'Bu baglanti yalnizca Spoolman modunda yapilabilir')
+        slot = _manager_slot(state, ai, si)
+        if (slot.get('state') or '') in ('empty', 'unknown', ''):
+            raise HTTPException(409, 'Yuvada fiziksel makara dogrulanamadi')
+        key = f'{ai}_{si}'
+        held = _manager_bound_slot(state, smid)
+        if held and held != key:
+            raise HTTPException(409, 'Bu makara zaten %s yuvasina bagli' % held)
+        lid = await _spoolman_adopt_one(str(smid))
+        # Only explicit human action can bind a spool; learn RFID UID if present.
+        await _mr_post('/printer/gcode/script',
+                       {'script': 'ACE_SPOOL_ASSIGN ACE=%d SLOT=%d ID=%s LEARN_UID=1'
+                                  % (ai, si, lid)}, timeout=_MR_SPOOL_GCODE_TIMEOUT)
+        latest = _parse_state(await _query_state_gated())
+        bound = (latest.get('spool_binding') or {}).get(key)
+        if str(bound) != str(lid):
+            raise HTTPException(502, 'Atama sonrasinda ACE baglantisi dogrulanamadi')
+        return {'ok': True, 'id': lid, 'spoolman_id': str(smid),
+                'ace': ai, 'slot': si,
+                'uid_seen': bool(str(slot.get('uid') or '').strip()),
+                'warning': ('' if slot.get('uid') else
+                    'Kart UID okunamadi. Bir sonraki RFID taramasinda bu atama '
+                    'dogrulanamayabilir; yuvayi fiziksel olarak kontrol edin.')}
+
+
+@app.post('/api/spoolman/manager/unbind')
+async def enhanced_spoolman_manager_unbind(payload: dict) -> dict:
+    ai = _manager_int(payload.get('ace'), 'ace', 0, 3)
+    si = _manager_int(payload.get('slot'), 'slot', 0, 3)
+    if payload.get('confirm') is not True:
+        raise HTTPException(400, 'Onay gerekli')
+    if _spoolman_lock.locked():
+        raise HTTPException(409, 'Spoolman senkronizasyonu devam ediyor')
+    async with _spoolman_lock:
+        state, _ = await _manager_context()
+        _manager_require_idle(state)
+        if state.get('spool_mode') != 'spoolman':
+            raise HTTPException(409, 'Baglanti yalnizca Spoolman modunda kaldirilabilir')
+        _manager_slot(state, ai, si)
+        await _mr_post('/printer/gcode/script',
+                       {'script': f'ACE_SPOOL_ASSIGN ACE={ai} SLOT={si}'},
+                       timeout=_MR_SPOOL_GCODE_TIMEOUT)
+        return {'ok': True}
+
+
+@app.post('/api/spoolman/manager/weight')
+async def enhanced_spoolman_manager_weight(payload: dict) -> dict:
+    smid = _manager_int(payload.get('spoolman_id'), 'spoolman_id', 1)
+    weight = _manager_number(payload.get('remaining_g'))
+    if weight is None or not 0 <= weight <= 10000:
+        raise HTTPException(400, 'Kalan gram 0-10000 arasinda olmali')
+    if _spoolman_lock.locked():
+        raise HTTPException(409, 'Spoolman senkronizasyonu devam ediyor')
+    async with _spoolman_lock:
+        state, base = await _manager_context()
+        _manager_require_idle(state)
+        if _manager_pending_mm(state, smid) > .5:
+            raise HTTPException(409, 'Bu makarada henuz Spoolman a aktarilmamis tuketim var. '
+                                     'Once senkronizasyonu tamamlayin.')
+        await _manager_spool_patch(base, smid, {'remaining_weight': weight})
+        message = ''
+        try:
+            await _spoolman_refresh_known(base, state.get('spools') or {}, force=True)
+        except Exception as e:
+            message = 'Spoolman duzeldi; yerel onbellek sonraki senkronizasyonda guncellenecek: %s' % e
+        return {'ok': True, 'warning': message}
+
+
+@app.post('/api/spoolman/manager/edit')
+async def enhanced_spoolman_manager_edit(payload: dict) -> dict:
+    smid = _manager_int(payload.get('spoolman_id'), 'spoolman_id', 1)
+    patch = {}
+    for k in ('location', 'comment'):
+        if k in payload:
+            value = str(payload[k] or '').strip()
+            if len(value) > 250:
+                raise HTTPException(400, '%s cok uzun' % k)
+            patch[k] = value or None
+    if 'price' in payload:
+        if payload['price'] is None or str(payload['price']).strip() == '':
+            patch['price'] = None
+        else:
+            price = _manager_number(payload['price'])
+            if price is None or price < 0 or price > 1000000:
+                raise HTTPException(400, 'Gecersiz fiyat')
+            patch['price'] = price
+    if not patch:
+        raise HTTPException(400, 'Degistirilecek alan yok')
+    if _spoolman_lock.locked():
+        raise HTTPException(409, 'Spoolman senkronizasyonu devam ediyor')
+    async with _spoolman_lock:
+        state, base = await _manager_context()
+        _manager_require_idle(state)
+        await _manager_spool_patch(base, smid, patch)
+        return {'ok': True}
+
+
+@app.post('/api/spoolman/manager/create')
+async def enhanced_spoolman_manager_create(payload: dict) -> dict:
+    filid = _manager_int(payload.get('filament_id'), 'filament_id', 1)
+    content = {'filament_id': filid}
+    if payload.get('remaining_g') is not None and str(payload.get('remaining_g')).strip():
+        n = _manager_number(payload['remaining_g'])
+        if n is None or not 0 <= n <= 10000:
+            raise HTTPException(400, 'Gecersiz gramaj')
+        content['remaining_weight'] = n
+    for field in ('location', 'comment'):
+        value = str(payload.get(field) or '').strip()
+        if len(value) > 250:
+            raise HTTPException(400, 'Alan cok uzun: %s' % field)
+        if value:
+            content[field] = value
+    if _spoolman_lock.locked():
+        raise HTTPException(409, 'Spoolman senkronizasyonu devam ediyor')
+    async with _spoolman_lock:
+        state, base = await _manager_context()
+        _manager_require_idle(state)
+        async with httpx.AsyncClient(timeout=_SPOOLMAN_TIMEOUT) as client:
+            try:
+                r = await client.post(f'{base}/api/v1/spool', json=content)
+                r.raise_for_status()
+                sp = r.json()
+            except httpx.HTTPStatusError as e:
+                raise HTTPException(502, 'Spoolman yeni makara kaydini reddetti: '
+                                         'HTTP %s %s' % (e.response.status_code, e.response.text[:180]))
+            except (httpx.HTTPError, ValueError) as e:
+                raise HTTPException(502, 'Spoolman kayit hatasi: %s' % str(e)[:180])
+        _manager_cache_expire()
+        return {'ok': True, 'id': sp.get('id')}
+
+
+@app.post('/api/spoolman/manager/archive')
+async def enhanced_spoolman_manager_archive(payload: dict) -> dict:
+    smid = _manager_int(payload.get('spoolman_id'), 'spoolman_id', 1)
+    archived = payload.get('archived')
+    if not isinstance(archived, bool) or payload.get('confirm') is not True:
+        raise HTTPException(400, 'Acik arsivleme onayi gerekli')
+    if _spoolman_lock.locked():
+        raise HTTPException(409, 'Spoolman senkronizasyonu devam ediyor')
+    async with _spoolman_lock:
+        state, base = await _manager_context()
+        _manager_require_idle(state)
+        if archived and _manager_bound_slot(state, smid):
+            raise HTTPException(409, 'Yuvaya bagli makara arsivlenemez; once baglantiyi kaldirin')
+        if _manager_pending_mm(state, smid) > .5:
+            raise HTTPException(409, 'Bekleyen tuketim kaydi varken arsivleme yapilamaz')
+        await _manager_spool_patch(base, smid, {'archived': archived})
+        return {'ok': True}
+# --- END ENHANCED_SPOOLMAN_MANAGER_V1 ---
+
 # Tags the unattended sweep tried and Spoolman ANSWERED FOR NEGATIVELY,
 # {slot_key: sku}. Keyed by the TAG, so a different roll in the same slot is
 # tried again while a spool Spoolman does not know is not re-fetched every
@@ -4476,7 +5521,10 @@ async def _spoolman_sweep_tags(strict: bool = False) -> dict:
             tpl = (f"ACE_SPOOL_ASSIGN ACE={ace.get('idx')} "
                    f"SLOT={sl.get('idx')} ID={{lid}}")
             uid = _card_canon(str(sl.get("uid") or "").strip().lstrip("#"))
-            sku = str(sl.get("sku") or "").strip()
+            # RFID identity must survive UI filament overrides.
+            # Override SKU is intentionally blank for display purposes.
+            rfid_data = sl.get("rfid_data") or {}
+            sku = str(rfid_data.get("sku") or sl.get("sku") or "").strip()
             if uid:
                 items.append((key, uid, tpl, False, True))
             if sku and _card_canon(sku.lstrip("#")) != uid:
@@ -6196,7 +7244,14 @@ async def screen_available() -> dict:
     try:
         async with httpx.AsyncClient(timeout=2.0) as client:
             r = await client.head(SCREEN_PROBE_URL)
-            return {"available": r.status_code < 500}
+            if r.status_code in (405, 501):
+                # Some screen servers support GET but not HEAD.
+                # Stream only the response headers, not the image.
+                async with client.stream(
+                    "GET", SCREEN_PROBE_URL
+                ) as snapshot:
+                    return {"available": snapshot.status_code == 200}
+            return {"available": r.status_code == 200}
     except httpx.HTTPError as e:
         return {"available": False, "error": str(e)}
 
@@ -7429,6 +8484,12 @@ async def plugin_api_gcode(req: _PluginGcode) -> dict:
     script = (req.script or "").strip()
     if not script:
         raise HTTPException(status_code=400, detail="empty script")
+
+    # ENHANCED_2_MACRO_PARAMS_V3
+    # Demo mode never contacts Moonraker, even with ?mock=0.
+    if MOCK_MODE:
+        return {"ok": True, "mock": True, "script": script}
+
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             r = await client.post(
@@ -7708,8 +8769,14 @@ async def ws(websocket: WebSocket) -> None:
                 # progress (0003 gate). The dashboard just pauses updates
                 # for the brief homing window; it resumes on the next tick.
                 try:
-                    status = await _query_state()
-                    payload = _parse_state(status)
+                    # Demo websocket follows the same fixture as /api/state.
+                    # Never contact Moonraker from a mock-mode process.
+                    if MOCK_MODE:
+                        payload = dict(_mock_load(MOCK_STATE_FILE, {}) or {})
+                        payload["mock"] = True
+                    else:
+                        status = await _query_state()
+                        payload = _parse_state(status)
                     payload["type"] = "state"
                     payload["ts"] = now
                     await websocket.send_json(payload)
