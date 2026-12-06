@@ -3439,3 +3439,26 @@ html[data-theme="new"] .nt-picker > h3 .eject-lock-btn + .rfid-btn { margin-left
     width: 100%;
     height: 160px;
 }
+
+/* ENHANCED_2_WIDE_LAYOUT_V1
+   The control tab was pinned to 1440px, so a 2560px monitor spent more
+   than a third of its width on margins. Above 1400px the tab follows the
+   window; the other tabs only loosen to 1800px, where their tables and
+   forms still read well. */
+@media (min-width: 1400px) {
+  main,
+  html[data-theme="new"] main {
+    max-width: min(1800px, 100%);
+  }
+
+  main.main-control-wide,
+  html[data-theme="new"] main.main-control-wide {
+    max-width: none;
+  }
+
+  /* Fixed 3 columns would leave 280px-wide tiles on a full-width panel:
+     let them pack instead. */
+  html[data-theme="new"] .temperature-grid {
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  }
+}
