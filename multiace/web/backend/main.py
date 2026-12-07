@@ -1674,6 +1674,274 @@ async def timelapse_delete(path: str) -> dict:
     return {"ok": True}
 
 
+# --- machine: config files, endstops and MCU load ------------------------
+# The Fluidd "Machine" page equivalent: browse and edit printer_data/config,
+# read the endstop states and the per-MCU link health. Every write keeps a
+# backup beside the original, and nothing here restarts Klipper - the UI asks
+# the user to reload instead.
+_MACHINE_READ_LIMIT = 512 * 1024
+_MACHINE_UPLOAD_LIMIT = 2 * 1024 * 1024
+_MACHINE_TEXT_SUFFIXES = (
+    ".cfg", ".conf", ".ini", ".txt", ".md", ".json", ".yaml", ".yml",
+    ".sh", ".py", ".log", ".gcode", ".bak", ".disabled", ".example",
+)
+
+
+def _machine_root() -> Path:
+    return Path(_CFG_DIR).resolve()
+
+
+def _machine_target(rel: str, *, allow_root: bool = False) -> Path:
+    """Resolve a client-supplied path inside the config directory.
+
+    The path comes from the browser, so it is treated as hostile: `.`/`..`
+    segments are rejected before resolution and the resolved target must
+    still sit under the root, which also stops symlinks pointing out.
+    """
+    root = _machine_root()
+    parts = [p for p in (rel or "").replace("\\", "/").split("/") if p]
+    if any(p in (".", "..") for p in parts):
+        raise HTTPException(400, "bad path")
+    target = root.joinpath(*parts).resolve() if parts else root
+    if target != root and root not in target.parents:
+        raise HTTPException(403, "path outside the config directory")
+    if not allow_root and target == root:
+        raise HTTPException(400, "file path required")
+    return target
+
+
+def _machine_entry(path: Path) -> dict:
+    try:
+        stat = path.stat()
+    except OSError:
+        stat = None
+    is_dir = path.is_dir()
+    size = 0 if is_dir or stat is None else stat.st_size
+    return {
+        "path": path.relative_to(_machine_root()).as_posix(),
+        "name": path.name,
+        "dir": is_dir,
+        "size": size,
+        "modified": stat.st_mtime if stat else 0,
+        "editable": bool(not is_dir and stat
+                         and size <= _MACHINE_READ_LIMIT
+                         and path.suffix.lower() in _MACHINE_TEXT_SUFFIXES),
+    }
+
+
+def _machine_backup(path: Path) -> str:
+    backup = path.with_name(
+        "%s.bak-%s" % (path.name, time.strftime("%Y%m%d-%H%M%S")))
+    shutil.copy2(path, backup)
+    return backup.name
+
+
+def _machine_write(path: Path, data: bytes) -> None:
+    """Write through a temp file, fsync, then replace.
+
+    A power cut on this printer once left a half-written file full of NUL
+    bytes, so the content has to be on disk before the rename publishes it.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(".%s.tmp" % path.name)
+    with tmp.open("wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    try:
+        dir_fd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
+    os.sync()
+
+
+def _machine_num(value: Any) -> Optional[float]:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _machine_mock_entries() -> list:
+    now = time.time()
+    return [
+        {"path": "extended", "name": "extended", "dir": True, "size": 0,
+         "modified": now - 3 * 86400, "editable": False},
+        {"path": "printer.cfg", "name": "printer.cfg", "dir": False,
+         "size": 5120, "modified": now - 2 * 3600, "editable": True},
+        {"path": "moonraker.conf", "name": "moonraker.conf", "dir": False,
+         "size": 2048, "modified": now - 6 * 86400, "editable": True},
+    ]
+_MACHINE_MOCK_TEXT = "[include extended/ace.cfg]\n# demo config\n"
+
+
+@app.get("/api/machine/files")
+async def machine_files(path: str = "") -> dict:
+    if MOCK_MODE:
+        return {"ok": True, "mock": True, "path": path,
+                "entries": _machine_mock_entries()}
+    target = _machine_target(path, allow_root=True)
+    if not target.is_dir():
+        raise HTTPException(404, "directory not found")
+    try:
+        entries = [_machine_entry(child) for child in target.iterdir()
+                   if not child.name.startswith(".")]
+    except OSError as exc:
+        raise HTTPException(500, "list failed: %s" % exc)
+    entries.sort(key=lambda e: (not e["dir"], e["name"].lower()))
+    rel = "" if target == _machine_root() else target.relative_to(
+        _machine_root()).as_posix()
+    return {"ok": True, "path": rel, "entries": entries}
+
+
+@app.get("/api/machine/file")
+async def machine_read(path: str) -> dict:
+    if MOCK_MODE:
+        return {"ok": True, "mock": True, "path": path,
+                "content": _MACHINE_MOCK_TEXT,
+                "size": len(_MACHINE_MOCK_TEXT), "modified": 0}
+    target = _machine_target(path)
+    if not target.is_file():
+        raise HTTPException(404, "file not found")
+    size = target.stat().st_size
+    if size > _MACHINE_READ_LIMIT:
+        raise HTTPException(413, "file too large to edit")
+    try:
+        content = target.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise HTTPException(500, "read failed: %s" % exc)
+    return {"ok": True, "path": path, "content": content, "size": size,
+            "modified": target.stat().st_mtime}
+
+
+@app.get("/api/machine/download")
+async def machine_download(path: str):
+    target = _machine_target(path)
+    if not target.is_file():
+        raise HTTPException(404, "file not found")
+    return FileResponse(str(target), filename=target.name,
+                        media_type="application/octet-stream")
+
+
+class MachineText(BaseModel):
+    path: str
+    content: str
+
+
+@app.put("/api/machine/file")
+async def machine_save(payload: MachineText) -> dict:
+    target = _machine_target(payload.path)
+    if target.exists() and target.is_dir():
+        raise HTTPException(400, "not a file")
+    data = payload.content.encode("utf-8")
+    if len(data) > _MACHINE_UPLOAD_LIMIT:
+        raise HTTPException(413, "file too large")
+    backup = ""
+    try:
+        if target.exists():
+            backup = _machine_backup(target)
+        _machine_write(target, data)
+    except OSError as exc:
+        raise HTTPException(500, "write failed: %s" % exc)
+    return {"ok": True, "path": payload.path, "size": len(data),
+            "backup": backup}
+
+
+@app.post("/api/machine/file")
+async def machine_upload(path: str, file: UploadFile = File(...)) -> dict:
+    target = _machine_target(path)
+    if target.exists() and target.is_dir():
+        raise HTTPException(400, "not a file")
+    data = await file.read(_MACHINE_UPLOAD_LIMIT + 1)
+    if len(data) > _MACHINE_UPLOAD_LIMIT:
+        raise HTTPException(413, "file too large")
+    backup = ""
+    try:
+        if target.exists():
+            backup = _machine_backup(target)
+        _machine_write(target, data)
+    except OSError as exc:
+        raise HTTPException(500, "write failed: %s" % exc)
+    return {"ok": True, "path": path, "size": len(data), "backup": backup}
+
+
+@app.delete("/api/machine/file")
+async def machine_delete(path: str) -> dict:
+    target = _machine_target(path)
+    if not target.exists():
+        raise HTTPException(404, "file not found")
+    if target.is_dir():
+        raise HTTPException(400, "directories are not deleted here")
+    try:
+        backup = _machine_backup(target)
+        target.unlink()
+        os.sync()
+    except OSError as exc:
+        raise HTTPException(500, "delete failed: %s" % exc)
+    return {"ok": True, "path": path, "backup": backup}
+
+
+async def _machine_mcus() -> list[dict]:
+    listing = await _mr_get("/printer/objects/list")
+    names = [str(n) for n in (listing.get("result", {}).get("objects") or [])]
+    objects = [n for n in names if n == "mcu" or n.startswith("mcu ")]
+    if not objects:
+        return []
+    query = "&".join(urllib.parse.quote(n, safe="") for n in objects)
+    data = await _mr_get("/printer/objects/query?" + query)
+    status = data.get("result", {}).get("status", {})
+    out = []
+    for name in objects:
+        info = status.get(name) or {}
+        stats = info.get("last_stats") or {}
+        const = info.get("mcu_constants") or {}
+        out.append({
+            "name": name,
+            "version": str(info.get("mcu_version") or "")[:40],
+            "awake": _machine_num(stats.get("mcu_awake")),
+            "bytes_invalid": int(_machine_num(stats.get("bytes_invalid")) or 0),
+            "bytes_retransmit": int(
+                _machine_num(stats.get("bytes_retransmit")) or 0),
+            "srtt": _machine_num(stats.get("srtt")),
+            "freq": const.get("CLOCK_FREQ"),
+        })
+    return out
+
+
+@app.get("/api/machine/state")
+async def machine_state() -> dict:
+    if MOCK_MODE:
+        return {"ok": True, "mock": True, "homed_axes": "xyz",
+                "endstops": {"x": False, "y": False, "z": False},
+                "mcus": [{"name": "mcu", "version": "demo", "awake": 0.01,
+                          "bytes_invalid": 0, "bytes_retransmit": 0,
+                          "srtt": 0.0, "freq": 180000000}],
+                "errors": []}
+    endstops: dict = {}
+    homed = ""
+    errors = []
+    try:
+        data = await _mr_get("/printer/objects/query?query_endstops&toolhead")
+        status = data.get("result", {}).get("status", {})
+        for axis, value in (status.get("query_endstops") or {}).items():
+            endstops[str(axis).lower()] = str(value).lower() == "triggered"
+        homed = str((status.get("toolhead") or {}).get("homed_axes") or "")
+    except Exception as exc:
+        errors.append("endstops: %s" % exc)
+    mcus: list = []
+    try:
+        mcus = await _machine_mcus()
+    except Exception as exc:
+        errors.append("mcu: %s" % exc)
+    return {"ok": True, "endstops": endstops, "homed_axes": homed,
+            "mcus": mcus, "errors": errors}
+
+
 @app.get("/api/enhanced/diagnostics/logs")
 async def enhanced_diagnostic_logs(
     request: Request,

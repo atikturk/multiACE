@@ -1206,6 +1206,133 @@
       </div>
     </section>
 
+    <section v-show="tab === 'machine'" class="mc-page">
+      <div class="mc-grid">
+        <div class="mc-card mc-files">
+          <div class="mc-head">
+            <div>
+              <h2>{{ t('ui.machine.title') }}</h2>
+              <p class="muted small">{{ t('ui.machine.subtitle') }}</p>
+            </div>
+            <div class="mc-tools">
+              <button class="tl-btn" @click="loadMachineFiles()"
+                      :disabled="mcTab.loading"
+                      :title="t('ui.machine.refresh')">⟳</button>
+              <button class="tl-btn" @click="triggerMachineUpload()">
+                ⬆ {{ t('ui.machine.upload') }}
+              </button>
+              <input ref="mcUploadInput" type="file" class="mc-file-input"
+                     @change="onMachineUpload($event.target.files)">
+            </div>
+          </div>
+
+          <nav class="mc-crumbs">
+            <template v-for="(crumb, i) in mcBreadcrumb" :key="crumb.path">
+              <span v-if="i" class="mc-sep">/</span>
+              <button class="mc-crumb" :class="{active: crumb.path === mcTab.path}"
+                      @click="loadMachineFiles(crumb.path)">{{ crumb.label }}</button>
+            </template>
+          </nav>
+
+          <p v-if="mcTab.error" class="error small">{{ mcTab.error }}</p>
+
+          <table class="tl-table mc-table">
+            <thead>
+              <tr>
+                <th>{{ t('ui.machine.name') }}</th>
+                <th class="tl-size">{{ t('ui.machine.size') }}</th>
+                <th class="tl-date">{{ t('ui.machine.modified') }}</th>
+                <th class="mc-actions-col"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="entry in mcTab.entries" :key="entry.path">
+                <td>
+                  <button class="mc-name" :class="{dir: entry.dir}"
+                          @click="mcOpenEntry(entry)">
+                    <span class="mc-icon">{{ entry.dir ? '▸' : '·' }}</span>{{ entry.name }}
+                  </button>
+                </td>
+                <td class="tl-size">{{ entry.dir ? '—' : gcodeFileSize(entry.size) }}</td>
+                <td class="tl-date">{{ tlDate(entry.modified) }}</td>
+                <td class="mc-actions">
+                  <button v-if="!entry.dir" class="tl-btn"
+                          @click="mcDownload(entry)"
+                          :title="t('ui.machine.download')">⬇</button>
+                  <button v-if="!entry.dir" class="tl-btn tl-danger"
+                          @click="mcDelete(entry)"
+                          :title="t('ui.machine.delete')">✕</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="!mcTab.entries.length && !mcTab.loading" class="muted small">
+            {{ t('ui.machine.empty') }}</p>
+        </div>
+
+        <div class="mc-side">
+          <div class="mc-card">
+            <h3>{{ t('ui.machine.endstops') }}</h3>
+            <div class="mc-endstops">
+              <span v-for="axis in ['x', 'y', 'z']" :key="axis"
+                    class="mc-endstop" :class="{hit: mcTab.endstops[axis]}">
+                <b>{{ axis.toUpperCase() }}</b>
+                <em>{{ mcTab.endstops[axis] ? t('ui.machine.triggered')
+                                            : t('ui.machine.open') }}</em>
+              </span>
+            </div>
+            <p class="muted small">
+              {{ t('ui.machine.homed', {axes: mcTab.homedAxes || '—'}) }}</p>
+          </div>
+
+          <div class="mc-card">
+            <h3>{{ t('ui.machine.mcus') }}</h3>
+            <table class="tl-table mc-mcu">
+              <thead>
+                <tr>
+                  <th>{{ t('ui.machine.mcu') }}</th>
+                  <th>{{ t('ui.machine.load') }}</th>
+                  <th>{{ t('ui.machine.errors') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="mcu in mcTab.mcus" :key="mcu.name">
+                  <td>
+                    <b>{{ mcu.name }}</b>
+                    <div class="muted small">{{ mcu.version }}</div>
+                  </td>
+                  <td>
+                    {{ mcPercent(mcu.awake) }}
+                    <div class="muted small">{{ mcFreq(mcu.freq) }}</div>
+                  </td>
+                  <td>{{ mcu.bytes_invalid }} / {{ mcu.bytes_retransmit }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-if="mcTab.stateError" class="error small">{{ mcTab.stateError }}</p>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="mcTab.open" class="mc-editor" @click.self="mcCloseEditor()">
+        <div class="mc-editor-box">
+          <div class="mc-editor-head">
+            <strong>{{ mcTab.open }}</strong>
+            <span v-if="mcDirty" class="mc-dirty">{{ t('ui.machine.unsaved') }}</span>
+            <div class="mc-editor-tools">
+              <button class="tl-btn" @click="mcSave()"
+                      :disabled="!mcDirty || mcTab.saving">
+                {{ mcTab.saving ? t('ui.machine.saving') : t('ui.machine.save') }}
+              </button>
+              <button class="tl-btn" @click="mcCloseEditor()">✕</button>
+            </div>
+          </div>
+          <textarea v-model="mcTab.content" spellcheck="false"
+                    class="mc-editor-text"></textarea>
+        </div>
+      </div>
+    </section>
+
     <section v-show='tab === `calibration`' class='calibration-page'>
       <div class='calibration-heading'>
         <div>

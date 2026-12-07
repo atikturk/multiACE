@@ -89,6 +89,8 @@ createApp({
       items.push({key: "devices", group: "config", label: t("ui.tabs.devices")});
       items.push({key: "diagnostics", group: "config",
                   label: t("ui.tabs.diagnostics")});
+      items.push({key: "machine", group: "config",
+                  label: t("ui.tabs.machine")});
       if (CALIBRATION_TAB && state.mode !== "normal") {
         items.push({key: "calibration", group: "config",
                     label: t("ui.tabs.calibration")});
@@ -11071,6 +11073,177 @@ createApp({
       if (value === "timelapse" && !tlTab.files.length) loadTimelapse();
     }, {immediate: true});
 
+    // --- machine: config files, endstops, MCU link health ----------------
+    // The Fluidd "Machine" page, minus the parts that already live here: the
+    // logs are in the diagnostics tab. The backend keeps a backup of every
+    // file it writes or deletes, and nothing restarts Klipper on its own.
+    const mcTab = reactive({
+      path: "", entries: [], error: "", loading: false,
+      open: "", content: "", original: "", saving: false,
+      endstops: {}, homedAxes: "", mcus: [], stateError: "",
+    });
+    const mcUploadInput = ref(null);
+
+    const mcBreadcrumb = computed(() => {
+      const out = [{label: t("ui.machine.root"), path: ""}];
+      let acc = "";
+      for (const part of (mcTab.path || "").split("/").filter(Boolean)) {
+        acc = acc ? `${acc}/${part}` : part;
+        out.push({label: part, path: acc});
+      }
+      return out;
+    });
+    const mcDirty = computed(() => !!mcTab.open
+      && mcTab.content !== mcTab.original);
+
+    async function loadMachineFiles(path) {
+      if (typeof path === "string") mcTab.path = path;
+      mcTab.loading = true;
+      try {
+        const res = await fetch(
+          `${API}/machine/files?path=${encodeURIComponent(mcTab.path)}`);
+        const body = await res.json();
+        if (!res.ok || body.ok === false)
+          throw new Error(body.detail || body.error || `HTTP ${res.status}`);
+        mcTab.entries = body.entries || [];
+        mcTab.path = body.path || "";
+        mcTab.error = "";
+      } catch (e) {
+        mcTab.error = `${t("ui.machine.load_failed")}: ${e?.message || e}`;
+      } finally {
+        mcTab.loading = false;
+      }
+    }
+
+    async function loadMachineState() {
+      try {
+        const res = await fetch(`${API}/machine/state`);
+        const body = await res.json();
+        if (!res.ok || body.ok === false)
+          throw new Error(body.detail || `HTTP ${res.status}`);
+        mcTab.endstops = body.endstops || {};
+        mcTab.homedAxes = body.homed_axes || "";
+        mcTab.mcus = body.mcus || [];
+        mcTab.stateError = (body.errors || []).join(" · ");
+      } catch (e) {
+        mcTab.stateError = String(e?.message || e);
+      }
+    }
+
+    async function mcOpenEntry(entry) {
+      if (entry.dir) {
+        mcTab.open = "";
+        await loadMachineFiles(entry.path);
+        return;
+      }
+      if (!entry.editable) {
+        mcDownload(entry);
+        return;
+      }
+      try {
+        const res = await fetch(
+          `${API}/machine/file?path=${encodeURIComponent(entry.path)}`);
+        const body = await res.json();
+        if (!res.ok || body.ok === false)
+          throw new Error(body.detail || `HTTP ${res.status}`);
+        mcTab.open = body.path;
+        mcTab.content = body.content || "";
+        mcTab.original = mcTab.content;
+      } catch (e) {
+        mcTab.error = `${t("ui.machine.load_failed")}: ${e?.message || e}`;
+      }
+    }
+
+    async function mcSave() {
+      if (!mcTab.open || mcTab.saving) return;
+      mcTab.saving = true;
+      try {
+        const res = await fetch(`${API}/machine/file`, {
+          method: "PUT",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({path: mcTab.open, content: mcTab.content}),
+        });
+        const body = await res.json();
+        if (!res.ok || body.ok === false)
+          throw new Error(body.detail || `HTTP ${res.status}`);
+        mcTab.original = mcTab.content;
+        restartNotice.value = t("ui.machine.saved");
+        await loadMachineFiles();
+      } catch (e) {
+        mcTab.error = `${t("ui.machine.save_failed")}: ${e?.message || e}`;
+      } finally {
+        mcTab.saving = false;
+      }
+    }
+
+    function mcDownload(entry) {
+      const link = document.createElement("a");
+      link.href = `${API}/machine/download?path=${encodeURIComponent(entry.path)}`;
+      link.download = entry.name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    }
+
+    async function mcDelete(entry) {
+      if (!window.confirm(t("ui.machine.confirm_delete", {name: entry.name})))
+        return;
+      try {
+        const res = await fetch(
+          `${API}/machine/file?path=${encodeURIComponent(entry.path)}`,
+          {method: "DELETE"});
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (mcTab.open === entry.path) mcTab.open = "";
+        await loadMachineFiles();
+      } catch (e) {
+        mcTab.error = `${t("ui.machine.delete_failed")}: ${e?.message || e}`;
+      }
+    }
+
+    function triggerMachineUpload() {
+      mcUploadInput.value && mcUploadInput.value.click();
+    }
+
+    async function onMachineUpload(fileList) {
+      const file = fileList && fileList[0];
+      if (mcUploadInput.value) mcUploadInput.value.value = "";
+      if (!file) return;
+      const target = mcTab.path ? `${mcTab.path}/${file.name}` : file.name;
+      const form = new FormData();
+      form.append("file", file);
+      try {
+        const res = await fetch(
+          `${API}/machine/file?path=${encodeURIComponent(target)}`,
+          {method: "POST", body: form});
+        const body = await res.json();
+        if (!res.ok || body.ok === false)
+          throw new Error(body.detail || `HTTP ${res.status}`);
+        restartNotice.value = t("ui.machine.saved");
+        await loadMachineFiles();
+      } catch (e) {
+        mcTab.error = `${t("ui.machine.upload_failed")}: ${e?.message || e}`;
+      }
+    }
+
+    function mcPercent(value) {
+      const n = Number(value);
+      return Number.isFinite(n) ? `${(n * 100).toFixed(1)}%` : "–";
+    }
+    function mcFreq(value) {
+      const n = Number(value);
+      return Number.isFinite(n) && n > 0 ? `${Math.round(n / 1e6)} MHz` : "";
+    }
+    function mcCloseEditor() {
+      if (mcDirty.value && !window.confirm(t("ui.machine.discard"))) return;
+      mcTab.open = "";
+    }
+
+    watch(tab, (value) => {
+      if (value !== "machine") return;
+      if (!mcTab.entries.length) loadMachineFiles("");
+      loadMachineState();
+    }, {immediate: true});
+
     // --- G-code viewer ---------------------------------------------------
     // The files live on the printer, so this tab only moves bytes and
     // drives the renderer from gcode_preview.js: that module parses in a
@@ -12841,6 +13014,10 @@ createApp({
       tlTab, tlFiltered, tlSelectedCount, tlSelectedBytes, tlAllSelected,
       loadTimelapse, tlToggle, tlToggleAll, tlDeleteSelected, tlPlay,
       tlClose, tlStreamSrc, tlDate,
+      mcTab, mcBreadcrumb, mcDirty, mcUploadInput,
+      loadMachineFiles, loadMachineState, mcOpenEntry, mcSave, mcDownload,
+      mcDelete, triggerMachineUpload, onMachineUpload, mcPercent, mcFreq,
+      mcCloseEditor,
       loadTempChart, drawTempChart,
       enhancedTemperatureDisplayLabel, enhancedFormatTemperature,
       enhancedTemperatureControllable, enhancedTemperatureDraftValue,

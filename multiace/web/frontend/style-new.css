@@ -3958,3 +3958,198 @@ html[data-theme="new"] .temperature-grid > .temperature-card .temperature-readon
   border: 1px dashed rgba(128, 128, 128, .3);
   background: transparent;
 }
+
+/* --- machine tab: config files, endstops, MCU links --------------------- */
+.mc-page { padding: 12px 14px 24px; }
+
+.mc-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  gap: 12px;
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .mc-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.mc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid rgba(128, 128, 128, .28);
+  border-radius: 10px;
+  background: rgba(128, 128, 128, .04);
+}
+
+.mc-card h2 { margin: 0; font-size: 1rem; }
+
+.mc-card h3 {
+  margin: 0 0 4px;
+  font-size: .74rem;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.mc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mc-tools { display: flex; align-items: center; gap: 6px; }
+.mc-file-input { display: none; }
+
+.mc-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  font-size: .76rem;
+}
+
+.mc-crumb {
+  border: 0;
+  background: transparent;
+  color: #4fd0c0;
+  font-size: .76rem;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.mc-crumb.active { color: inherit; cursor: default; }
+.mc-sep { color: rgba(128, 128, 128, .6); }
+
+.mc-table { width: 100%; border-collapse: collapse; font-size: .78rem; }
+
+.mc-table thead th {
+  padding: 6px 8px;
+  text-align: left;
+  font-weight: 500;
+  color: var(--muted);
+  border-bottom: 1px solid rgba(128, 128, 128, .28);
+}
+
+.mc-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(128, 128, 128, .12);
+}
+
+.mc-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: .78rem;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mc-name:hover { color: #4fd0c0; }
+.mc-name.dir { color: #e0c07a; }
+.mc-icon { display: inline-block; width: 10px; opacity: .8; }
+
+.mc-actions-col { width: 88px; }
+.mc-actions { text-align: right; white-space: nowrap; }
+.mc-actions .tl-btn { margin-left: 4px; }
+
+.mc-side { display: flex; flex-direction: column; gap: 12px; }
+
+.mc-endstops { display: flex; gap: 8px; }
+
+.mc-endstop {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 66px;
+  padding: 8px 12px;
+  border: 1px solid rgba(128, 128, 128, .28);
+  border-radius: 8px;
+}
+
+.mc-endstop b { font-size: .8rem; }
+.mc-endstop em { font-style: normal; font-size: .68rem; color: var(--muted); }
+.mc-endstop.hit { border-color: rgba(79, 208, 192, .6); }
+.mc-endstop.hit em { color: #4fd0c0; }
+
+.mc-mcu { width: 100%; border-collapse: collapse; font-size: .74rem; }
+
+.mc-mcu th,
+.mc-mcu td {
+  padding: 5px 6px;
+  text-align: left;
+  border-bottom: 1px solid rgba(128, 128, 128, .12);
+}
+
+.mc-mcu th { color: var(--muted); font-weight: 500; }
+
+.mc-editor {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, .72);
+}
+
+.mc-editor-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(1000px, 100%);
+  height: min(78vh, 820px);
+  padding: 12px;
+  border: 1px solid rgba(128, 128, 128, .3);
+  border-radius: 10px;
+  background: #0c1114;
+}
+
+.mc-editor-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: .78rem;
+  overflow: hidden;
+}
+
+.mc-editor-head strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mc-editor-tools { margin-left: auto; display: flex; gap: 6px; }
+
+.mc-dirty {
+  padding: 1px 8px;
+  border: 1px solid rgba(224, 192, 122, .45);
+  border-radius: 999px;
+  font-size: .68rem;
+  color: #e0c07a;
+}
+
+.mc-editor-text {
+  flex: 1 1 auto;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid rgba(128, 128, 128, .3);
+  border-radius: 8px;
+  background: #080c0e;
+  color: #d6e2e8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .76rem;
+  line-height: 1.45;
+  resize: none;
+}
